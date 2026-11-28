@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/authMiddleware';
-import { optionalAuth } from '../middleware/optionalAuth';
 import {
   getHighlightsHandler, createHighlightHandler, deleteHighlightHandler,
   addToHighlightHandler, removeFromHighlightHandler,
@@ -8,7 +7,7 @@ import {
 
 const router = Router();
 
-router.get('/user/:username', optionalAuth, getHighlightsHandler);
+router.get('/user/:username', authMiddleware, getHighlightsHandler);
 router.post('/', authMiddleware, createHighlightHandler);
 router.delete('/:id', authMiddleware, deleteHighlightHandler);
 router.post('/:id/items', authMiddleware, addToHighlightHandler);

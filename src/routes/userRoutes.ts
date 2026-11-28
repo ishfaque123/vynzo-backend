@@ -25,11 +25,11 @@ router.get('/me/strikes', authMiddleware, getMyStrikes);
 router.get('/interests', getInterests);
 router.put('/me/interests', authMiddleware, updateMyInterests);
 router.post('/me/not-interested', authMiddleware, markNotInterested);
-router.get('/:username/achievements', optionalAuth, getUserAchievementsHandler);
+router.get('/:username/achievements', authMiddleware, getUserAchievementsHandler);
 router.get('/search', optionalAuth, searchUsersHandler);
 router.post('/:userId/report', authMiddleware, reportUserHandler);
 router.post('/me/avatar', authMiddleware, upload.single('image'), updateAvatarHandler);
 router.post('/me/cover', authMiddleware, upload.single('image'), updateCoverHandler);
-router.get('/:username', optionalAuth, getPublicProfile);
+router.get('/:username', authMiddleware, getPublicProfile);
 
 export default router;
