@@ -25,6 +25,21 @@ async function assertReelAuthorVisibleTo(viewerId: string, authorId: string) {
   if (status !== 'following' && status !== 'friends') throw new ApiError(403, 'PRIVATE_ACCOUNT', 'This account is private.');
 }
 
+// Guest visibility predicate (Gemini review, 2026-11-29): the EXACT same
+// gate on all three guest GET routes (feed, single reel, comments). A reel
+// is visible to a logged-out viewer only when its author is a public,
+// ACTIVE account. NOTE: the Reel model has NO visibility/status columns
+// (prisma/schema.prisma Reel model — only Post has PostVisibility), so
+// there is no reel-level draft/scheduled/archived state to check; the
+// author gates are the whole predicate. If visibility/status columns are
+// ever added to Reel, extend THIS helper — do not scatter new checks.
+// Signed-in callers are NOT gated by this helper (G14 stays open
+// deliberately — the signed-in branches keep their own rules).
+function isReelVisibleToGuest(reel: { user?: { accountStatus?: string | null; isPrivate?: boolean | null } | null }): boolean {
+  return reel.user?.accountStatus === 'active' && reel.user?.isPrivate === false;
+}
+export { isReelVisibleToGuest };
+
 export async function addReelComment(userId: string, reelId: string, content: string, parentCommentId?: string) {
   const reel = await prisma.reel.findUnique({ where: { id: reelId } });
   if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
@@ -69,13 +84,21 @@ function decodeReelCommentCursor(cursor?: string) {
   }
 }
 
-export async function getReelComments(reelId: string, currentUserId: string, cursor?: string, limit = REEL_COMMENT_PAGE_SIZE) {
+export async function getReelComments(reelId: string, currentUserId: string | null, cursor?: string, limit = REEL_COMMENT_PAGE_SIZE) {
   // C2: previously this never looked up the reel, so a blocked viewer or a
   // stranger of a private account could read any reel's comments by id.
   const reel = await prisma.reel.findUnique({ where: { id: reelId }, select: { userId: true } });
   if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
-  if (await isEitherBlocked(currentUserId, reel.userId)) throw new ApiError(403, 'BLOCKED', 'Cannot view comments on this reel.');
-  await assertReelAuthorVisibleTo(currentUserId, reel.userId);
+  if (!currentUserId) {
+    // Guests read comments only on reels visible to guests (shared
+    // predicate: public, ACTIVE author). Anything else fails closed as
+    // a missing reel, so existence is never leaked.
+    const author = await prisma.user.findUnique({ where: { id: reel.userId }, select: { isPrivate: true, accountStatus: true } });
+    if (!isReelVisibleToGuest({ user: author })) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+  } else {
+    if (await isEitherBlocked(currentUserId, reel.userId)) throw new ApiError(403, 'BLOCKED', 'Cannot view comments on this reel.');
+    await assertReelAuthorVisibleTo(currentUserId, reel.userId);
+  }
   const safeLimit = Math.min(Math.max(limit, 1), REEL_COMMENT_PAGE_SIZE);
   const decodedCursor = decodeReelCommentCursor(cursor);
   if (cursor && !decodedCursor) throw new ApiError(400, 'INVALID_CURSOR', 'Invalid comment pagination cursor.');
@@ -198,8 +221,12 @@ export async function createReel(userId: string, data: { videoUrl: string; capti
   });
 }
 
-export async function getReelFeed(currentUserId: string, limit = 10, offset = 0, feed: 'foryou' | 'following' = 'foryou', excludeIds: string[] = []) {
-  const blockedRows = await prisma.block.findMany({ where: { OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }] } });
+export async function getReelFeed(currentUserId: string | null, limit = 10, offset = 0, feed: 'foryou' | 'following' = 'foryou', excludeIds: string[] = []) {
+  // Guests have no identity, so no blocks apply — and a null id would
+  // throw inside the Prisma filter below. Signed-in callers are unchanged.
+  const blockedRows = currentUserId
+    ? await prisma.block.findMany({ where: { OR: [{ blockerId: currentUserId }, { blockedId: currentUserId }] } })
+    : [];
   const blockedIds = new Set<string>();
   for (const b of blockedRows) blockedIds.add(b.blockerId === currentUserId ? b.blockedId : b.blockerId);
   const where = blockedIds.size ? { userId: { notIn: [...blockedIds] } } : {} as any;
@@ -208,33 +235,49 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
 
   // --- Phase 2: Smart ranking data ---
   // Get user's interaction history for personalization
+  // Guests have no identity: every personalization input below is empty
+  // for them (and a null id would throw inside the Prisma filters), so the
+  // queries are skipped entirely. The ranking below then runs on pure
+  // popularity + freshness, exactly like a brand-new account.
   const [viewHistory, likeHistory, followRows, currentUser, userInterests, notInterestedList] = await Promise.all([
     // Recent views with watch time (last 200)
-    prisma.$queryRawUnsafe<Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>>(
-      `SELECT reel_id, viewer_id AS user_id, watch_sec, completed FROM reel_views WHERE viewer_id = ? ORDER BY created_at DESC LIMIT 200`,
-      currentUserId
-    ).catch(() => [] as Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>),
+    currentUserId
+      ? prisma.$queryRawUnsafe<Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>>(
+          `SELECT reel_id, viewer_id AS user_id, watch_sec, completed FROM reel_views WHERE viewer_id = ? ORDER BY created_at DESC LIMIT 200`,
+          currentUserId
+        ).catch(() => [] as Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>)
+      : Promise.resolve([] as Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>),
     // Recent likes (last 200)
-    prisma.reelLike.findMany({
-      where: { userId: currentUserId },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-      select: { reelId: true },
-    }).catch(() => []),
+    currentUserId
+      ? prisma.reelLike.findMany({
+          where: { userId: currentUserId },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+          select: { reelId: true },
+        }).catch(() => [])
+      : Promise.resolve([] as Array<{ reelId: string }>),
     // Follows
-    prisma.follow.findMany({
-      where: { followerId: currentUserId },
-      select: { followingId: true },
-    }).catch(() => []),
+    currentUserId
+      ? prisma.follow.findMany({
+          where: { followerId: currentUserId },
+          select: { followingId: true },
+        }).catch(() => [])
+      : Promise.resolve([] as Array<{ followingId: string }>),
     // Current user location
-    prisma.user.findUnique({
-      where: { id: currentUserId },
-      select: { city: true, country: true },
-    }).catch(() => null),
+    currentUserId
+      ? prisma.user.findUnique({
+          where: { id: currentUserId },
+          select: { city: true, country: true },
+        }).catch(() => null)
+      : Promise.resolve(null),
     // User interests for personalization
-    prisma.user.findUnique({ where: { id: currentUserId }, select: { interests: true } }).then(u => new Set<string>(Array.isArray(u?.interests) ? (u.interests as string[]) : [])).catch(() => new Set<string>()),
+    currentUserId
+      ? prisma.user.findUnique({ where: { id: currentUserId }, select: { interests: true } }).then(u => new Set<string>(Array.isArray(u?.interests) ? (u.interests as string[]) : [])).catch(() => new Set<string>())
+      : Promise.resolve(new Set<string>()),
     // Not-interested feedback
-    prisma.user.findUnique({ where: { id: currentUserId }, select: { notInterested: true } }).then(u => Array.isArray(u?.notInterested) ? (u.notInterested as any[]) : []).catch(() => [] as any[]),
+    currentUserId
+      ? prisma.user.findUnique({ where: { id: currentUserId }, select: { notInterested: true } }).then(u => Array.isArray(u?.notInterested) ? (u.notInterested as any[]) : []).catch(() => [] as any[])
+      : Promise.resolve([] as any[]),
   ]);
 
   // Build not-interested sets
@@ -341,10 +384,13 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: candidateLimit,
     include: {
-      user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true } },
+      user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
       _count: { select: { likes: true, comments: true } },
-      likes: { where: { userId: currentUserId }, select: { id: true } },
-      favorites: { where: { userId: currentUserId }, select: { id: true } },
+      // Guests have no user id, and a null userId throws inside the where
+      // filter — so the sentinel '' (no real user id) is used instead.
+      // The flags simply come back false for them.
+      likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
+      favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
     },
   });
 
@@ -383,7 +429,9 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
   // behaviour for them is exactly as before.
   if (!isFollowingFeed) {
     const viewerCountry = normalizeCountry(currentUser?.country);
-    if (viewerCountry) {
+    // A country is only known for a signed-in user; the extra guard also
+    // narrows currentUserId to string for the queries inside this block.
+    if (viewerCountry && currentUserId) {
       const deepSeenRows = await prisma.reelView.findMany({
         where: { viewerId: currentUserId },
         select: { reelId: true },
@@ -408,16 +456,20 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
         let rounds = 0;
         let deepExhausted = false;
         while (!deepExhausted && rounds < MAX_DEEP_ROUNDS && countSameCountryUnseen() <= pageEnd) {
-          const chunk = await prisma.reel.findMany({
+          // Explicit type: the rows are pushed into `reels` below, and
+          // without it tsc cannot infer the Prisma result type here
+          // (TS7022 — the type is referenced by its own initializer
+          // through the push into the same-shaped pool).
+          const chunk: typeof reels = await prisma.reel.findMany({
             where: deepWhere,
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             skip: scanned,
             take: DEEP_CHUNK,
             include: {
-              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true } },
+              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
               _count: { select: { likes: true, comments: true } },
-              likes: { where: { userId: currentUserId }, select: { id: true } },
-              favorites: { where: { userId: currentUserId }, select: { id: true } },
+              likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
+              favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
             },
           });
           if (chunk.length === 0) break;
@@ -436,6 +488,15 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
       }
     }
   }
+
+  // Guest privacy gate (same rule as GET /api/reels/public): a logged-out
+  // viewer only ever sees reels visible to guests (shared predicate:
+  // public, ACTIVE author). Private authors are already dropped by the
+  // C1 filter above (guests follow nobody); suspended authors need this
+  // extra pass because the pool select never filtered accountStatus (the
+  // G14 gap). Runs after the country deep pool so it covers both pools.
+  // Signed-in callers are untouched.
+  if (!currentUserId) reels = reels.filter(isReelVisibleToGuest);
 
 
   // REAL USER BOOST: fetch AI user IDs once for the boost below
@@ -484,7 +545,7 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
   // Full seen set for THIS user. The viewHistory used for personalization
   // above is capped at the last 200 views, which is too small to keep
   // repeats out of a heavy viewer's feed, so fetch every viewed reel id.
-  const seenRows = reelIds.length
+  const seenRows = reelIds.length && currentUserId
     ? await prisma.reelView.findMany({ where: { viewerId: currentUserId }, select: { reelId: true } }).catch(() => [] as Array<{ reelId: string }>)
     : [];
   const seenReelIds = new Set<string>([...viewedReelIds, ...seenRows.map((v: { reelId: string }) => v.reelId)]);
@@ -973,20 +1034,25 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
           const boostedReels = await prisma.reel.findMany({
             where: {
               id: { in: slotIds },
-              userId: { not: currentUserId, ...(blockedIds.size ? { notIn: [...blockedIds] } : {}) },
+              // Guests have no id to exclude (and `not: null` throws):
+              // the "never your own reel" rule is vacuous for them.
+              userId: { ...(currentUserId ? { not: currentUserId } : {}), ...(blockedIds.size ? { notIn: [...blockedIds] } : {}) },
             },
             include: {
-              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true } },
+              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
               _count: { select: { likes: true, comments: true } },
-              likes: { where: { userId: currentUserId }, select: { id: true } },
-              favorites: { where: { userId: currentUserId }, select: { id: true } },
+              likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
+              favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
             },
           });
           const byId = new Map(boostedReels.map((r) => [r.id, r]));
           const ordered = slotIds
             .map((id) => byId.get(id))
             .filter((r): r is NonNullable<typeof r> => !!r)
-            .filter((r) => !r.user?.isPrivate || followingSet.has(r.userId));
+            // Private authors follow the pool rule (own/followers only);
+            // guests additionally never see a suspended author's boost
+            // (shared guest predicate: public, ACTIVE author).
+            .filter((r) => (!r.user?.isPrivate || followingSet.has(r.userId)) && (currentUserId || isReelVisibleToGuest(r)));
           if (ordered.length > 0) {
             boostedReelIds = new Set(ordered.map((r) => r.id));
             const wrapped = ordered.map((reel) => ({ reel, score: 0 }));
@@ -1003,7 +1069,9 @@ export async function getReelFeed(currentUserId: string, limit = 10, offset = 0,
   } catch {}
 
   const authorIds = [...new Set(paged.map((s) => s.reel.userId))];
-  const followStatusRows = authorIds.length
+  // Guests follow nobody: the follow-status lookup is skipped entirely
+  // (a null id would throw inside the Prisma filter).
+  const followStatusRows = authorIds.length && currentUserId
     ? await prisma.follow.findMany({
         where: {
           OR: [
@@ -1134,26 +1202,34 @@ export async function getMyDailyReelStatus(userId: string) {
   return { postedToday: count, remaining: Math.max(0, env.reelDailyLimit - count) };
 }
 
-export async function getReelById(reelId: string, currentUserId: string) {
+export async function getReelById(reelId: string, currentUserId: string | null) {
   const reel = await prisma.reel.findUnique({
     where: { id: reelId },
     include: {
       user: true,
       _count: { select: { likes: true, comments: true } },
-      likes: { where: { userId: currentUserId }, select: { id: true } },
-      favorites: { where: { userId: currentUserId }, select: { id: true } },
+      likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
+      favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
     },
   });
   if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
   const isMine = reel.userId === currentUserId;
   if (!isMine) {
-    if (await isEitherBlocked(currentUserId, reel.userId)) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
-    if (reel.user.isPrivate) {
-      const status = await getFriendStatus(currentUserId, reel.userId);
-      if (status !== 'following' && status !== 'friends') throw new ApiError(403, 'PRIVATE_ACCOUNT', 'This account is private.');
+    if (!currentUserId) {
+      // Guests can never follow a private author and have no block state:
+      // only a reel visible to guests (shared predicate: public, ACTIVE
+      // author) is returned. Fail closed with 404, exactly like a missing
+      // reel, so existence is never leaked.
+      if (!isReelVisibleToGuest(reel)) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+    } else {
+      if (await isEitherBlocked(currentUserId, reel.userId)) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+      if (reel.user.isPrivate) {
+        const status = await getFriendStatus(currentUserId, reel.userId);
+        if (status !== 'following' && status !== 'friends') throw new ApiError(403, 'PRIVATE_ACCOUNT', 'This account is private.');
+      }
     }
   }
-  const friendStatus = isMine ? 'self' : await getFriendStatus(currentUserId, reel.userId);
+  const friendStatus = isMine ? 'self' : currentUserId ? await getFriendStatus(currentUserId, reel.userId) : 'none';
   const shareCount = (await getShareEventCounts('reel', [reel.id])).get(reel.id) ?? 0;
   const boostInfo = await getActiveBoostReelInfo([reel.id]).catch(() => new Map());
   return {

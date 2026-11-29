@@ -101,12 +101,28 @@ export async function createReelHandler(req: Request, res: Response, next: NextF
     }
   } catch (err) { next(err); }
 }
-export async function getReelFeedHandler(req: Request, res: Response, next: NextFunction) { try { const rawOffset = parseInt(String(req.query.offset ?? '0'), 10); const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0; const feed = req.query.feed === 'following' ? 'following' : 'foryou'; const excludeIds = String(req.query.exclude ?? '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9-]+$/.test(s)).slice(0, 400); sendSuccess(res, await getReelFeed(req.user!.id, 10, offset, feed, excludeIds)); } catch (err) { next(err); } }
+export async function getReelFeedHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const rawOffset = parseInt(String(req.query.offset ?? '0'), 10); const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0; const feed = req.query.feed === 'following' ? 'following' : 'foryou'; const excludeIds = String(req.query.exclude ?? '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9-]+$/.test(s)).slice(0, 400);
+    // Personalised per viewer (guest vs signed-in, seen rules, boosts):
+    // never let a CDN/proxy cache it and serve one viewer's feed to
+    // another. (Gemini review, 2026-11-29.)
+    res.set('Cache-Control', 'private, no-store');
+    sendSuccess(res, await getReelFeed(req.user?.id ?? null, 10, offset, feed, excludeIds));
+  } catch (err) { next(err); }
+}
 export async function toggleReelLikeHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await toggleReelLike(req.user!.id, req.params.id)); } catch (err) { next(err); } }
 export async function toggleReelFavoriteHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await toggleReelFavorite(req.user!.id, req.params.id)); } catch (err) { next(err); } }
 export async function getMyFavoriteReelsHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reels: await getMyFavoriteReels(req.user!.id) }); } catch (err) { next(err); } }
 export async function getReelsByUsernameHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reels: await getReelsByUsername(req.params.username, req.user!.id) }); } catch (err) { next(err); } }
-export async function getReelByIdHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reel: await getReelById(req.params.id, req.user!.id) }); } catch (err) { next(err); } }
+export async function getReelByIdHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    // Personalised per viewer (guest 404 gate, liked/favorited flags):
+    // never cacheable by a shared cache. (Gemini review, 2026-11-29.)
+    res.set('Cache-Control', 'private, no-store');
+    sendSuccess(res, { reel: await getReelById(req.params.id, req.user?.id ?? null) });
+  } catch (err) { next(err); }
+}
 export async function getPublicReelByIdHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reel: await getPublicReelById(req.params.id) }); } catch (err) { next(err); } }
 
 export async function getPublicReelsHandler(req: Request, res: Response, next: NextFunction) {
@@ -127,7 +143,10 @@ export async function getReelCommentsHandler(req: Request, res: Response, next: 
     const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim() ? req.query.cursor.trim() : undefined;
     const rawLimit = parseInt(String(req.query.limit ?? '20'), 10);
     const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
-    sendSuccess(res, await getReelComments(req.params.id, req.user!.id, cursor, limit));
+    // Personalised per viewer (guest 404 gate, myReaction flags):
+    // never cacheable by a shared cache. (Gemini review, 2026-11-29.)
+    res.set('Cache-Control', 'private, no-store');
+    sendSuccess(res, await getReelComments(req.params.id, req.user?.id ?? null, cursor, limit));
   } catch (err) { next(err); }
 }
 export async function toggleReelCommentReactionHandler(req: Request, res: Response, next: NextFunction) { try { const type = typeof req.body?.type === 'string' ? req.body.type : 'like'; sendSuccess(res, await toggleReelCommentReaction(req.user!.id, req.params.commentId, type)); } catch (err) { next(err); } }

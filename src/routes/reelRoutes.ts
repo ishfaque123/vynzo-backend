@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/authMiddleware';
-import { publicReelsLimiter } from '../middleware/rateLimiter';
+import { optionalAuth } from '../middleware/optionalAuth';
+import { publicReelsLimiter, guestReelsLimiter } from '../middleware/rateLimiter';
 import { reelUpload } from '../middleware/reelUpload';
 import {
   getReelsConfigHandler,
@@ -31,12 +32,12 @@ const router = Router();
 router.get('/config', getReelsConfigHandler);
 router.get('/public', publicReelsLimiter, getPublicReelsHandler);
 router.post('/detect-category', authMiddleware, detectCategoryHandler);
-router.get('/', authMiddleware, getReelFeedHandler);
+router.get('/', optionalAuth, guestReelsLimiter, getReelFeedHandler);
 router.get('/me/status', authMiddleware, getMyReelStatusHandler);
 router.get('/me/favorites', authMiddleware, getMyFavoriteReelsHandler);
 router.get('/user/:username', authMiddleware, getReelsByUsernameHandler);
 router.get('/:id/public', getPublicReelByIdHandler);
-router.get('/:id', authMiddleware, getReelByIdHandler);
+router.get('/:id', optionalAuth, getReelByIdHandler);
 router.post('/', authMiddleware, reelUpload.fields([{ name: 'video', maxCount: 1 }, { name: 'cover', maxCount: 1 }]), createReelHandler);
 router.post('/:id/like', authMiddleware, toggleReelLikeHandler);
 router.post('/:id/favorite', authMiddleware, toggleReelFavoriteHandler);
@@ -44,7 +45,7 @@ router.post('/:id/view', authMiddleware, recordReelViewHandler);
 router.get('/:id/download', authMiddleware, downloadReelHandler);
 router.post('/:id/report', authMiddleware, reportReelHandler);
 router.delete('/:id', authMiddleware, deleteReelHandler);
-router.get('/:id/comments', authMiddleware, getReelCommentsHandler);
+router.get('/:id/comments', optionalAuth, getReelCommentsHandler);
 router.post('/:id/comments', authMiddleware, addReelCommentHandler);
 router.post('/comments/:commentId/reaction', authMiddleware, toggleReelCommentReactionHandler);
 router.put('/comments/:commentId', authMiddleware, editReelCommentHandler);
