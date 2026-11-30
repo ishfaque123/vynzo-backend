@@ -1294,6 +1294,7 @@ export async function getPublicReelById(reelId: string) {
     caption: reel.caption,
     thumbnailUrl: reel.thumbnailUrl,
     videoUrl: reel.videoUrl,
+    durationSec: reel.durationSec,
     createdAt: reel.createdAt,
     author: { id: reel.user.id, username: reel.user.username, displayName: (reel.user.displayName || '').trim(), profilePictureUrl: reel.user.profilePictureUrl, isVerified: reel.user.isVerified },
   };
@@ -1322,7 +1323,7 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
     where: { user: { isPrivate: false, accountStatus: 'active' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: PUBLIC_REELS_POOL_SIZE,
-    select: { id: true, createdAt: true, _count: { select: { likes: true } } },
+    select: { id: true, createdAt: true, caption: true, thumbnailUrl: true, videoUrl: true, durationSec: true, _count: { select: { likes: true } } },
   });
   const reelIds = pool.map((r) => r.id);
   const viewCounts = new Map<string, number>();
@@ -1338,6 +1339,10 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
   const ranked = pool.map((r) => ({
     id: r.id,
     createdAt: r.createdAt,
+    caption: r.caption,
+    thumbnailUrl: r.thumbnailUrl,
+    videoUrl: r.videoUrl,
+    durationSec: r.durationSec,
     viewCount: viewCounts.get(r.id) || 0,
     likeCount: r._count.likes,
   }));
