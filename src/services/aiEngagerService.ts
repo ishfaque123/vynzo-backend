@@ -269,7 +269,7 @@ export async function runEngagerPostCycle() {
       }
       const content = await generateEngagerPostContent(persona, topicOverride);
       if (!content) continue;
-      await createPost(agent.userId, content, imageUrl, 'public', [], 'everyone', bgStyle, persona.city);
+      await createPost(agent.userId, content, imageUrl, 'public', [], 'everyone', bgStyle, persona.city, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
       console.log(`[ai-engager] @${agent.username} posted: ${content.substring(0, 50)}...`);
       // Human gap 10-30 min between posters
       await new Promise((r) => setTimeout(r, 600000 + Math.random() * 1200000));
@@ -982,7 +982,7 @@ export async function runViewerCreatePostCycle() {
       const bgStyle = BG_STYLES[Math.floor(Math.random() * BG_STYLES.length)];
       const content = await generateViewerPostContent(agent.name || agent.username, agent.username);
       if (!content) continue;
-      await createPost(agent.userId, content, undefined, 'public', [], 'everyone', bgStyle, undefined);
+      await createPost(agent.userId, content, undefined, 'public', [], 'everyone', bgStyle, undefined, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
       console.log(`[ai-viewer] @${agent.username} posted: ${content.substring(0, 50)}...`);
       // Human gap 5-15 min between posters
       await new Promise((r) => setTimeout(r, 300000 + Math.random() * 600000));

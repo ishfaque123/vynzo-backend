@@ -44,6 +44,12 @@ export async function createReelHandler(req: Request, res: Response, next: NextF
     if (durationSec > env.reelMaxDurationSec) throw new ApiError(400, 'INVALID_DURATION', `Reel duration must be between 1 and ${env.reelMaxDurationSec} seconds.`);
     if (trimEndSec != null && trimEndSec <= trimStartSec) throw new ApiError(400, 'INVALID_TRIM', 'Trim end must be after trim start.');
     if (trimEndSec != null && trimEndSec - trimStartSec < 1) throw new ApiError(400, 'INVALID_TRIM', 'Trimmed reel must be at least 1 second long.');
+    // Daily limit pre-check (owner order 2026-11-30): reject before the
+    // video is compressed, thumbnailed and uploaded to R2, so a blocked
+    // user burns no storage or upload time. The service re-checks inside
+    // the create transaction, which is the authoritative enforcement.
+    const reelStatus = await getMyDailyReelStatus(req.user!.id);
+    if (reelStatus.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
     const videoFilter = filter && filter !== 'normal' ? filter : undefined;
     const overlayText = typeof textOverlay === 'string' ? textOverlay.trim().slice(0, 100) : '';
     const playbackSpeed = speed && speed !== '1' ? speed : undefined;

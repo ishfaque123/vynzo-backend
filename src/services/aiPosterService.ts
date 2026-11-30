@@ -352,7 +352,7 @@ export async function runPosterCycle() {
       const generated = await generatePosterContent(agent);
       if (!generated) continue;
 
-      await createPost(agent.userId, generated.content, undefined, 'public', generated.taggedUserIds);
+      await createPost(agent.userId, generated.content, undefined, 'public', generated.taggedUserIds, undefined, undefined, undefined, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
       console.log(`[ai-poster] @${agent.username} posted: ${generated.content.substring(0, 60)}...`);
     } catch (err) {
       console.error(`[ai-poster] cycle failed for @${agent.username}:`, (err as Error).message?.substring(0, 100));

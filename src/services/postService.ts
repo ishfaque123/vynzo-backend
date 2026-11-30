@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { ApiError } from '../middleware/errorHandler';
 import { getFriendStatus } from './followService';
@@ -103,12 +104,58 @@ export const includeShape = {
   },
 };
 
-export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string) {
+export async function getMyDailyPostStatus(userId: string) {
+  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  // Only posts the user composed count (originalPostId null). Reposts
+  // (shares) are a different action and never consume the daily post.
+  const count = await prisma.post.count({ where: { userId, originalPostId: null, createdAt: { gt: oneDayAgo } } });
+  return { postedToday: count, remaining: Math.max(0, env.postDailyLimit - count) };
+}
+
+export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { skipDailyLimit?: boolean }) {
   const limitedTaggedUserIds = [...new Set(taggedUserIds)].slice(0, 2);
-  const post = await prisma.post.create({
-    data: { userId, content, imageUrl, visibility, commentAudience, backgroundStyle: imageUrl ? undefined : backgroundStyle, location, tags: { create: limitedTaggedUserIds.map((id) => ({ userId: id })) } },
-    include: includeShape,
-  });
+  // Daily limit (owner order 2026-11-30): 1 composed post per user per
+  // rolling 24 hours, same window as the reel limit. Count + insert run
+  // in one Serializable transaction so two simultaneous submits cannot
+  // both slip under the limit. System-generated posts (profile-picture
+  // announcement, AI agent posts) pass skipDailyLimit: true — they are
+  // not posts the user composed.
+  // A Serializable transaction can still fail with P2034 when two
+  // submits race (double-tap): the loser must not surface a 500. Retry
+  // the whole transaction like the reaction services do (likeService /
+  // commentService / followService); on the retry the count sees the
+  // other submit's committed row and the limit throws 429. If every
+  // retry still conflicts, re-check the count once outside the
+  // transaction: at the limit the conflict was a lost race against a
+  // successful post, so the answer is 429 DAILY_LIMIT_REACHED, never 500.
+  let post: Prisma.PostGetPayload<{ include: typeof includeShape }> | null = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      post = await prisma.$transaction(async (tx) => {
+        if (!opts?.skipDailyLimit) {
+          const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+          const recentCount = await tx.post.count({ where: { userId, originalPostId: null, createdAt: { gt: oneDayAgo } } });
+          if (recentCount >= env.postDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
+        }
+        return tx.post.create({
+          data: { userId, content, imageUrl, visibility, commentAudience, backgroundStyle: imageUrl ? undefined : backgroundStyle, location, tags: { create: limitedTaggedUserIds.map((id) => ({ userId: id })) } },
+          include: includeShape,
+        });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      break;
+    } catch (err: any) {
+      const retryable = err?.code === 'P2034' || err?.code === 'P2002';
+      if (!retryable) throw err;
+      if (attempt === 3) {
+        if (!opts?.skipDailyLimit) {
+          const status = await getMyDailyPostStatus(userId);
+          if (status.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
+        }
+        throw err;
+      }
+    }
+  }
+  if (!post) throw new ApiError(500, 'POST_FAILED', 'Could not create post.');
 
   // Notify users who were tagged in the post. The existing comment_mention
   // notification type is reused for backward-compatible DB schema; a missing

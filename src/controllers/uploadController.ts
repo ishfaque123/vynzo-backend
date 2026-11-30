@@ -28,9 +28,11 @@ export async function uploadAvatarHandler(req: Request, res: Response, next: Nex
     sendSuccess(res, { profilePictureUrl: user.profilePictureUrl });
 
     const displayName = user.displayName || user.username;
-    // Only create the post if we have a name (skip "Someone" posts)
+    // Only create the post if we have a name (skip "Someone" posts).
+    // System-generated announcement, not a post the user composed, so
+    // it bypasses the daily post limit (owner order 2026-11-30).
     if (displayName) {
-      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public').catch(() => {});
+      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public', undefined, undefined, undefined, undefined, { skipDailyLimit: true }).catch(() => {});
     }
   } catch (err) { next(err); }
 }

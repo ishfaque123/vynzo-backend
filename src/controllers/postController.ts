@@ -3,7 +3,7 @@ import { sendSuccess } from '../utils/ApiResponse';
 import {
   createPost, getFeed, deletePost, sharePost, getPostById, getPostsByUsername,
   updatePost, reportPost, hidePost, togglePinPost, getContentMix,
-  togglePostFavorite, getMyFavoritePosts,
+  togglePostFavorite, getMyFavoritePosts, getMyDailyPostStatus,
 } from '../services/postService';
 import { setReaction } from '../services/likeService';
 import { recordPostView } from '../services/postAnalyticsService';
@@ -27,6 +27,12 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
   try {
     const { content, visibility, taggedUserIds, commentAudience, backgroundStyle, location } = createPostSchema.parse(req.body);
     if (backgroundStyle && req.file) throw new ApiError(400, 'POST_BACKGROUND_WITH_IMAGE', 'Text post backgrounds cannot be used with a photo.');
+    // Daily limit pre-check (owner order 2026-11-30): reject before the
+    // photo is compressed and uploaded to R2, so a blocked user burns no
+    // storage or upload time. The service re-checks inside the create
+    // transaction, which is the authoritative enforcement.
+    const postStatus = await getMyDailyPostStatus(req.user!.id);
+    if (postStatus.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
     let imageUrl: string | undefined;
     if (req.file) {
       const postImg = await compressImageBuffer(req.file.buffer, req.file.mimetype);
@@ -63,6 +69,10 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
     const post = await createPost(req.user!.id, content.trim(), imageUrl, visibility || 'public', tagIds, commentAudience || 'everyone', backgroundStyle, location);
     sendSuccess(res, { post }, 201);
   } catch (err) { next(err); }
+}
+
+export async function getMyPostStatusHandler(req: Request, res: Response, next: NextFunction) {
+  try { sendSuccess(res, await getMyDailyPostStatus(req.user!.id)); } catch (err) { next(err); }
 }
 
 export async function getFeedHandler(req: Request, res: Response, next: NextFunction) {

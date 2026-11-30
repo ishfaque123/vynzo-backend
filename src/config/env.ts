@@ -28,7 +28,8 @@ export const env = {
   // 'true', etc.) keeps it on.
   reelsEnabled: process.env.REELS_ENABLED !== 'false',
   reelMaxDurationSec: 180, // 3 minutes
-  reelDailyLimit: 2,
+  reelDailyLimit: 1, // 1 reel per day per user (owner order 2026-11-30; was 2)
+  postDailyLimit: 1, // 1 post per day per user (owner order 2026-11-30)
   emailLoginEnabled: Boolean(process.env.HOSTINGER_MAIL_API_TOKEN && process.env.HOSTINGER_MAILBOX_RESOURCE_ID),
   hostingerMailApiToken: process.env.HOSTINGER_MAIL_API_TOKEN || '',
   hostingerMailboxResourceId: process.env.HOSTINGER_MAILBOX_RESOURCE_ID || '',

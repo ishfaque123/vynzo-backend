@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { ApiError } from '../middleware/errorHandler';
 import { env } from '../config/env';
@@ -205,20 +206,44 @@ export async function getReelsConfig() { return { enabled: env.reelsEnabled, max
 export async function createReel(userId: string, data: { videoUrl: string; caption?: string; durationSec: number; thumbnailUrl?: string; category?: string }) {
   if (!env.reelsEnabled) throw new ApiError(403, 'REELS_DISABLED', 'Reels are currently unavailable.');
   if (!Number.isInteger(data.durationSec) || data.durationSec <= 0 || data.durationSec > env.reelMaxDurationSec) throw new ApiError(400, 'INVALID_DURATION', `Reel duration must be between 1 and ${env.reelMaxDurationSec} seconds.`);
-  return prisma.$transaction(async (tx) => {
-    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const recentCount = await tx.reel.count({ where: { userId, createdAt: { gt: oneDayAgo } } });
-    if (recentCount >= env.reelDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
-    const reel = await tx.reel.create({ data: { userId, videoUrl: data.videoUrl, caption: data.caption, durationSec: data.durationSec, thumbnailUrl: data.thumbnailUrl, category: data.category || null } });
-    return reel;
-  }, { isolationLevel: 'Serializable' }).then((reel) => {
-    awardAchievement(userId, 'first_reel').catch(() => {});
-    // Background caption moderation (after commit)
-    if (data.caption?.trim()) {
-      setImmediate(() => { moderateReel(reel.id).catch((err) => console.error('[moderation] background reel check failed', err)); });
+  // Daily limit (owner order 2026-11-30): 1 reel per user per rolling
+  // 24 hours. Count + insert run in one Serializable transaction so two
+  // simultaneous submits cannot both slip under the limit.
+  // A Serializable transaction can still fail with P2034 when two
+  // submits race (double-tap): the loser must not surface a 500. Retry
+  // the whole transaction like the post path does (createPost); on the
+  // retry the count sees the other submit's committed row and the limit
+  // throws 429. If every retry still conflicts, re-check the count once
+  // outside the transaction: at the limit the conflict was a lost race
+  // against a successful reel, so the answer is 429 DAILY_LIMIT_REACHED,
+  // never 500.
+  let reel: Prisma.ReelGetPayload<{}> | null = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      reel = await prisma.$transaction(async (tx) => {
+        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const recentCount = await tx.reel.count({ where: { userId, createdAt: { gt: oneDayAgo } } });
+        if (recentCount >= env.reelDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
+        return tx.reel.create({ data: { userId, videoUrl: data.videoUrl, caption: data.caption, durationSec: data.durationSec, thumbnailUrl: data.thumbnailUrl, category: data.category || null } });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      break;
+    } catch (err: any) {
+      const retryable = err?.code === 'P2034' || err?.code === 'P2002';
+      if (!retryable) throw err;
+      if (attempt === 3) {
+        const status = await getMyDailyReelStatus(userId);
+        if (status.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
+        throw err;
+      }
     }
-    return reel;
-  });
+  }
+  if (!reel) throw new ApiError(500, 'REEL_FAILED', 'Could not create reel.');
+  awardAchievement(userId, 'first_reel').catch(() => {});
+  // Background caption moderation (after commit)
+  if (data.caption?.trim()) {
+    setImmediate(() => { moderateReel(reel.id).catch((err) => console.error('[moderation] background reel check failed', err)); });
+  }
+  return reel;
 }
 
 export async function getReelFeed(currentUserId: string | null, limit = 10, offset = 0, feed: 'foryou' | 'following' = 'foryou', excludeIds: string[] = []) {
