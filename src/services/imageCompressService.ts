@@ -9,6 +9,53 @@ const execFileAsync = promisify(execFile);
 const COMPRESSIBLE = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 /**
+ * Probe an image buffer's real pixel dimensions with ffprobe (ships with
+ * the ffmpeg the compression step already depends on — no new package).
+ * Returns { width, height } or null on any failure (non-image input,
+ * ffprobe error, missing stream). Best-effort by design: a failed probe
+ * must never break an upload — the caller stores NULL dimensions and
+ * the feed falls back to the fixed 4:3 box.
+ */
+export async function probeImageDimensions(
+  buffer: Buffer,
+): Promise<{ width: number; height: number } | null> {
+  let dir: string | null = null;
+  try {
+    dir = await mkdtemp(join(tmpdir(), 'fri-probe-'));
+    const inPath = join(dir, 'in');
+    await writeFile(inPath, buffer);
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v', 'error',
+        '-select_streams', 'v:0',
+        '-show_entries', 'stream=width,height',
+        '-of', 'json',
+        inPath,
+      ],
+      { timeout: 15000, maxBuffer: 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout) as { streams?: Array<{ width?: number; height?: number }> };
+    const stream = parsed.streams?.[0];
+    if (
+      stream &&
+      typeof stream.width === 'number' &&
+      typeof stream.height === 'number' &&
+      stream.width > 0 &&
+      stream.height > 0
+    ) {
+      return { width: stream.width, height: stream.height };
+    }
+    return null;
+  } catch (err) {
+    console.error('[image] dimension probe failed, storing no dimensions', err);
+    return null;
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
  * Compress an uploaded image (user-ordered 2026-10-20: photos as light as
  * possible without ruining quality). Phone photos arrived at 3-6MB and were
  * stored untouched, so every viewer downloaded the full file. Now the longest
@@ -19,12 +66,21 @@ const COMPRESSIBLE = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/web
  * error returns the original buffer, and if the re-encode is not SMALLER the
  * original is kept — an upload can never break or get heavier because of
  * this step.
+ *
+ * Dimensions (2026-11-30): also returns the width/height of the FINAL
+ * buffer — the one actually stored on R2 — so the post can record them
+ * and the feed can size the photo box from first paint (Facebook-style
+ * dynamic box). The probe runs on the final buffer (compressed or
+ * original, whichever is returned), never on the pre-compression input,
+ * so the stored dimensions always match the stored file. width/height
+ * are null when the probe fails; the post is still created and the feed
+ * falls back to the 4:3 box.
  */
 export async function compressImageBuffer(
   buffer: Buffer,
   mimeType: string,
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  if (!COMPRESSIBLE.has(mimeType)) return { buffer, mimeType };
+): Promise<{ buffer: Buffer; mimeType: string; width: number | null; height: number | null }> {
+  if (!COMPRESSIBLE.has(mimeType)) return { buffer, mimeType, width: null, height: null };
   let dir: string | null = null;
   try {
     dir = await mkdtemp(join(tmpdir(), 'fri-img-'));
@@ -44,12 +100,15 @@ export async function compressImageBuffer(
     );
     const out = await readFile(outPath);
     if (out.length > 0 && out.length < buffer.length) {
-      return { buffer: out, mimeType: 'image/jpeg' };
+      const dims = await probeImageDimensions(out);
+      return { buffer: out, mimeType: 'image/jpeg', width: dims?.width ?? null, height: dims?.height ?? null };
     }
-    return { buffer, mimeType };
+    const dims = await probeImageDimensions(buffer);
+    return { buffer, mimeType, width: dims?.width ?? null, height: dims?.height ?? null };
   } catch (err) {
     console.error('[image] compression failed, using original', err);
-    return { buffer, mimeType };
+    const dims = await probeImageDimensions(buffer);
+    return { buffer, mimeType, width: dims?.width ?? null, height: dims?.height ?? null };
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
   }

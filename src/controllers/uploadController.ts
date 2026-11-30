@@ -32,7 +32,8 @@ export async function uploadAvatarHandler(req: Request, res: Response, next: Nex
     // System-generated announcement, not a post the user composed, so
     // it bypasses the daily post limit (owner order 2026-11-30).
     if (displayName) {
-      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public', undefined, undefined, undefined, undefined, { skipDailyLimit: true }).catch(() => {});
+      const imageDimensions = avatarImg.width && avatarImg.height ? { width: avatarImg.width, height: avatarImg.height } : null;
+      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public', undefined, undefined, undefined, undefined, { skipDailyLimit: true, imageDimensions }).catch(() => {});
     }
   } catch (err) { next(err); }
 }

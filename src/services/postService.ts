@@ -47,6 +47,15 @@ export async function toPostDTO(post: any, currentUserId?: string, shareCodeMap?
     id: post.id,
     content: post.content,
     imageUrl: post.imageUrl,
+    // Post-photo dimensions (2026-11-30, Facebook-style dynamic box):
+    // the stored photo's real width/height in px, captured at upload
+    // time. The feed sizes the photo box from these before the image
+    // loads (clamped to Facebook's range, tallest 4:5, widest 1.91:1)
+    // so tall photos are no longer cropped to a fixed 4:3 box. NULL
+    // for posts uploaded before this change — clients fall back to
+    // the 4:3 box when either is missing.
+    imageWidth: post.imageWidth ?? null,
+    imageHeight: post.imageHeight ?? null,
     // Blur-up thumb (~320px, posts/<uuid>-thumb.jpg) for new uploads; null
     // for old photos (uploaded before thumbs existed) and non-photo posts.
     // Pure URL derivation — the thumb object may not exist yet, so clients
@@ -112,7 +121,7 @@ export async function getMyDailyPostStatus(userId: string) {
   return { postedToday: count, remaining: Math.max(0, env.postDailyLimit - count) };
 }
 
-export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { skipDailyLimit?: boolean }) {
+export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { skipDailyLimit?: boolean; imageDimensions?: { width: number; height: number } | null }) {
   const limitedTaggedUserIds = [...new Set(taggedUserIds)].slice(0, 2);
   // Daily limit (owner order 2026-11-30): 1 composed post per user per
   // rolling 24 hours, same window as the reel limit. Count + insert run
@@ -138,7 +147,7 @@ export async function createPost(userId: string, content: string, imageUrl?: str
           if (recentCount >= env.postDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
         }
         return tx.post.create({
-          data: { userId, content, imageUrl, visibility, commentAudience, backgroundStyle: imageUrl ? undefined : backgroundStyle, location, tags: { create: limitedTaggedUserIds.map((id) => ({ userId: id })) } },
+          data: { userId, content, imageUrl, imageWidth: opts?.imageDimensions?.width ?? undefined, imageHeight: opts?.imageDimensions?.height ?? undefined, visibility, commentAudience, backgroundStyle: imageUrl ? undefined : backgroundStyle, location, tags: { create: limitedTaggedUserIds.map((id) => ({ userId: id })) } },
           include: includeShape,
         });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

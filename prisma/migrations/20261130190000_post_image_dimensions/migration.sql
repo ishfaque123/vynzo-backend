@@ -1,0 +1,22 @@
+-- Post-photo dimensions (owner pick 2026-11-30, Facebook-style dynamic
+-- box): the feed sizes each photo box from the photo's real aspect
+-- ratio instead of forcing every photo into a fixed 4:3 box (which cut
+-- faces off tall portrait photos). The dimensions are captured at
+-- upload time from the compressed buffer that actually goes to R2 and
+-- stored on the post; the feed clamps the ratio to Facebook's range
+-- (tallest 4:5, widest 1.91:1) and falls back to 4:3 when either
+-- column is NULL.
+-- STAGING ONLY — apply only through the normal reviewed migration
+-- process, never by pushing the schema directly.
+--
+-- Safe to run on the live DB: both columns are NULLABLE and start
+-- empty, so every existing post keeps working unchanged (the frontend
+-- falls back to the 4:3 box for NULL dimensions). No rows are
+-- rewritten, no index or foreign key is touched, and the ALTER is a
+-- metadata-only change on MySQL for nullable INT columns at the end
+-- of the table — it completes instantly even on the full posts table.
+-- A dimensions backfill for old posts is a separate follow-up (probe
+-- each stored R2 photo and fill the columns); it is NOT part of this
+-- migration and NOT required for the fix to work.
+
+ALTER TABLE `posts` ADD COLUMN `image_width` INTEGER NULL, ADD COLUMN `image_height` INTEGER NULL;

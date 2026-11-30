@@ -34,9 +34,15 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
     const postStatus = await getMyDailyPostStatus(req.user!.id);
     if (postStatus.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
     let imageUrl: string | undefined;
+    let imageDimensions: { width: number; height: number } | null = null;
     if (req.file) {
       const postImg = await compressImageBuffer(req.file.buffer, req.file.mimetype);
       imageUrl = await uploadToR2(postImg.buffer, postImg.mimeType, 'posts');
+      // Dimensions of the stored photo (2026-11-30, Facebook-style
+      // dynamic box): the feed sizes the photo box from these before
+      // the image loads. Null when the probe failed — the post is
+      // still created and the feed falls back to the 4:3 box.
+      if (postImg.width && postImg.height) imageDimensions = { width: postImg.width, height: postImg.height };
       // Best-effort ~320px thumb (posts/<uuid>-thumb.jpg) for blur-up
       // loading (FB/Instagram style). Never fails the post itself.
       try {
@@ -66,7 +72,7 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
         throw new ApiError(400, 'INVALID_TAG_IDS', 'Tagged users must be a JSON array of user IDs.');
       }
     }
-    const post = await createPost(req.user!.id, content.trim(), imageUrl, visibility || 'public', tagIds, commentAudience || 'everyone', backgroundStyle, location);
+    const post = await createPost(req.user!.id, content.trim(), imageUrl, visibility || 'public', tagIds, commentAudience || 'everyone', backgroundStyle, location, { imageDimensions });
     sendSuccess(res, { post }, 201);
   } catch (err) { next(err); }
 }
