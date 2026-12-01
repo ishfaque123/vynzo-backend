@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import { ApiError } from '../middleware/errorHandler';
+import { getFriendStatus } from './followService';
 
 function toHighlightDTO(h: any) {
   // If no cover was stored, serve the current first item instead of a
@@ -22,9 +23,22 @@ function toHighlightDTO(h: any) {
   };
 }
 
-export async function getUserHighlights(username: string) {
+export async function getUserHighlights(username: string, currentUserId?: string | null) {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  // Public preview (2026-12-01): same account-state rule as the profile
+  // endpoint — a suspended author's highlights are served to nobody, and
+  // a deactivated account reads as deleted.
+  if (user.accountStatus === 'suspended') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  if (user.accountStatus === 'deactivated') throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  // Highlights are the author's stories: a private author shares them
+  // only with the owner and followers. A guest is never a follower, so
+  // a private author's highlights are empty for guests (same rule as
+  // their posts and reels).
+  if (user.isPrivate && currentUserId !== user.id) {
+    const friendStatus = await getFriendStatus(currentUserId ?? undefined, user.id);
+    if (friendStatus !== 'following' && friendStatus !== 'friends') return [];
+  }
   const highlights = await prisma.highlight.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: 'asc' },

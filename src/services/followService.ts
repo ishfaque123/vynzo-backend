@@ -79,6 +79,14 @@ export async function toggleFollow(followerId: string, followingId: string) {
 }
 
 export async function getFollowCounts(userId: string) {
+  // Public preview (2026-12-01): the counts endpoint is now reachable
+  // without login, so it must not answer for accounts that do not exist
+  // or are suspended — the profile endpoint is the gate, but a direct
+  // counts call must not leak even bare numbers for them.
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  if (user.accountStatus === 'suspended') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  if (user.accountStatus === 'deactivated') throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
   const [followers, following] = await Promise.all([
     prisma.follow.count({ where: { followingId: userId } }),
     prisma.follow.count({ where: { followerId: userId } }),

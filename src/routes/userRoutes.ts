@@ -30,6 +30,6 @@ router.get('/search', optionalAuth, searchUsersHandler);
 router.post('/:userId/report', authMiddleware, reportUserHandler);
 router.post('/me/avatar', authMiddleware, upload.single('image'), updateAvatarHandler);
 router.post('/me/cover', authMiddleware, upload.single('image'), updateCoverHandler);
-router.get('/:username', authMiddleware, getPublicProfile);
+router.get('/:username', optionalAuth, getPublicProfile);
 
 export default router;

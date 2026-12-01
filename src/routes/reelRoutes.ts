@@ -35,7 +35,7 @@ router.post('/detect-category', authMiddleware, detectCategoryHandler);
 router.get('/', optionalAuth, guestReelsLimiter, getReelFeedHandler);
 router.get('/me/status', authMiddleware, getMyReelStatusHandler);
 router.get('/me/favorites', authMiddleware, getMyFavoriteReelsHandler);
-router.get('/user/:username', authMiddleware, getReelsByUsernameHandler);
+router.get('/user/:username', optionalAuth, getReelsByUsernameHandler);
 router.get('/:id/public', getPublicReelByIdHandler);
 router.get('/:id', optionalAuth, getReelByIdHandler);
 router.post('/', authMiddleware, reelUpload.fields([{ name: 'video', maxCount: 1 }, { name: 'cover', maxCount: 1 }]), createReelHandler);

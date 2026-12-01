@@ -5,7 +5,7 @@ import { toggleFollowHandler, getFollowCountsHandler, getFollowStatusHandler, ge
 
 const router = Router();
 router.post('/:userId', authMiddleware, toggleFollowHandler);
-router.get('/:userId/counts', authMiddleware, getFollowCountsHandler);
+router.get('/:userId/counts', optionalAuth, getFollowCountsHandler);
 router.get('/:userId/status', optionalAuth, getFollowStatusHandler);
 router.get('/:userId/:direction', authMiddleware, (req, res, next) => {
   if (req.params.direction !== 'followers' && req.params.direction !== 'following') {

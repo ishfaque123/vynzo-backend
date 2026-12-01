@@ -794,6 +794,11 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
 export async function getPostsByUsername(username: string, currentUserId?: string) {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  // Public preview (2026-12-01): same account-state rule as the profile
+  // endpoint — a suspended author's posts are served to nobody, and a
+  // deactivated account reads as deleted.
+  if (user.accountStatus === 'suspended') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  if (user.accountStatus === 'deactivated') throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
   const isOwner = currentUserId === user.id;
   if (user.isPrivate && !isOwner) {
     const friendStatus = await getFriendStatus(currentUserId, user.id);

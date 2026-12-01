@@ -120,7 +120,7 @@ export async function getReelFeedHandler(req: Request, res: Response, next: Next
 export async function toggleReelLikeHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await toggleReelLike(req.user!.id, req.params.id)); } catch (err) { next(err); } }
 export async function toggleReelFavoriteHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await toggleReelFavorite(req.user!.id, req.params.id)); } catch (err) { next(err); } }
 export async function getMyFavoriteReelsHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reels: await getMyFavoriteReels(req.user!.id) }); } catch (err) { next(err); } }
-export async function getReelsByUsernameHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reels: await getReelsByUsername(req.params.username, req.user!.id) }); } catch (err) { next(err); } }
+export async function getReelsByUsernameHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { reels: await getReelsByUsername(req.params.username, req.user?.id ?? null) }); } catch (err) { next(err); } }
 export async function getReelByIdHandler(req: Request, res: Response, next: NextFunction) {
   try {
     // Personalised per viewer (guest 404 gate, liked/favorited flags):

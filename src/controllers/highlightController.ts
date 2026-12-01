@@ -7,7 +7,7 @@ import { z } from 'zod';
 
 export async function getHighlightsHandler(req: Request, res: Response, next: NextFunction) {
   try {
-    const highlights = await getUserHighlights(req.params.username);
+    const highlights = await getUserHighlights(req.params.username, req.user?.id ?? null);
     sendSuccess(res, { highlights });
   } catch (err) { next(err); }
 }

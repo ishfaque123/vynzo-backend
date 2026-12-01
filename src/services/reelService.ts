@@ -1360,14 +1360,22 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
   return { reels: page, total, sort, limit: safeLimit, offset: safeOffset };
 }
 
-export async function getReelsByUsername(username: string, currentUserId: string) {
+export async function getReelsByUsername(username: string, currentUserId: string | null) {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  // Public preview (2026-12-01): same account-state rule as the profile
+  // endpoint — a suspended author's reels are served to nobody, and a
+  // deactivated account reads as deleted.
+  if (user.accountStatus === 'suspended') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  if (user.accountStatus === 'deactivated') throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
   const isOwner = currentUserId === user.id;
   if (!isOwner) {
-    if (await isEitherBlocked(currentUserId, user.id)) return [];
+    // A guest has no block relationship to check; getFriendStatus
+    // already returns 'none' for a null viewer, so a private author
+    // yields no reels for guests.
+    if (currentUserId && (await isEitherBlocked(currentUserId, user.id))) return [];
     if (user.isPrivate) {
-      const friendStatus = await getFriendStatus(currentUserId, user.id);
+      const friendStatus = await getFriendStatus(currentUserId ?? undefined, user.id);
       if (friendStatus !== 'following' && friendStatus !== 'friends') return [];
     }
   }
@@ -1377,11 +1385,11 @@ export async function getReelsByUsername(username: string, currentUserId: string
     include: {
       user: { select: authorSelect },
       _count: { select: { likes: true, comments: true } },
-      likes: { where: { userId: currentUserId }, select: { id: true } },
-      favorites: { where: { userId: currentUserId }, select: { id: true } },
+      likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
+      favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
     },
   });
-  const friendStatus = isOwner ? 'self' : await getFriendStatus(currentUserId, user.id);
+  const friendStatus = isOwner ? 'self' : await getFriendStatus(currentUserId ?? undefined, user.id);
   const shareCountMap = await getShareEventCounts('reel', reels.map((r) => r.id));
   // View counts, batched the same way as the reels feed, so profile
   // reel grids can show a views overlay.

@@ -151,6 +151,12 @@ export async function getMutualFollowers(profileUserId: string, currentUserId: s
 export async function getPublicProfileByUsername(username: string, currentUserId?: string) {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  // Public preview (2026-12-01): this endpoint is now reachable without
+  // login, so a suspended account must never render as a profile here.
+  // Suspended gets its own state (not a login wall, not a 404); a
+  // deactivated account is indistinguishable from a deleted one.
+  if (user.accountStatus === 'suspended') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  if (user.accountStatus === 'deactivated') throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
 
   const friendStatus = await getFriendStatus(currentUserId, user.id);
   const blockStatus = currentUserId
