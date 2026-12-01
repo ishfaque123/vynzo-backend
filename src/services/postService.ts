@@ -293,6 +293,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   }
   const candidateWhere: any = {
     visibility: 'public',
+    // Suspended-author gate (2026-12-01): exclude posts whose author is not
+    // an ACTIVE account, IN the query (not a post-fetch filter) so the pool
+    // size — and therefore pagination/hasMore — stays correct.
+    user: { accountStatus: 'active' },
     ...(hiddenIds.length ? { id: { notIn: hiddenIds } } : {}),
     ...(blockedIds.size ? { userId: { notIn: [...blockedIds] } } : {}),
     OR: privacyOr,

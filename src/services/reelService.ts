@@ -514,13 +514,14 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     }
   }
 
-  // Guest privacy gate (same rule as GET /api/reels/public): a logged-out
-  // viewer only ever sees reels visible to guests (shared predicate:
-  // public, ACTIVE author). Private authors are already dropped by the
-  // C1 filter above (guests follow nobody); suspended authors need this
-  // extra pass because the pool select never filtered accountStatus (the
-  // G14 gap). Runs after the country deep pool so it covers both pools.
-  // Signed-in callers are untouched.
+  // Suspended-author gate (2026-12-01): suspended authors' reels must not
+  // leak into the feed for ANY viewer. Runs after the country deep pool so
+  // it covers both pools. Guests additionally keep the shared public/ACTIVE-
+  // author predicate below (isReelVisibleToGuest), unchanged — private
+  // authors are already dropped by the C1 filter above (guests follow
+  // nobody). Signed-in callers previously saw suspended authors' reels
+  // (the G14 gap); they no longer do.
+  reels = reels.filter((r) => r.user?.accountStatus === 'active');
   if (!currentUserId) reels = reels.filter(isReelVisibleToGuest);
 
 

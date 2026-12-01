@@ -33,6 +33,12 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
     const user = await prisma.user.findUnique({ where: { id: payload.userId } });
 
     if (!user || user.accountStatus !== 'active') {
+      // Suspended-account gate (2026-12-01): a suspended user gets a
+      // distinct 403 ACCOUNT_SUSPENDED (frontend shows the suspended
+      // screen). Deactivated users keep the existing 401.
+      if (user?.accountStatus === 'suspended') {
+        throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+      }
       throw new ApiError(401, 'NOT_AUTHENTICATED', 'Login required.');
     }
 
@@ -42,7 +48,11 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
     updateLoginStreak(user.id, user.lastLoginDate, user.loginStreak).catch(() => {});
 
     next();
-  } catch {
+  } catch (err) {
+    // Pass ApiErrors through untouched — the old catch-all converted every
+    // throw above (including 403 ACCOUNT_SUSPENDED) back into 401
+    // NOT_AUTHENTICATED. Only unexpected errors become 401.
+    if (err instanceof ApiError) return next(err);
     next(new ApiError(401, 'NOT_AUTHENTICATED', 'Login required.'));
   }
 }

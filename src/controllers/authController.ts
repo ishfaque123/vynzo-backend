@@ -113,9 +113,15 @@ export async function googleCallback(req: Request, res: Response) {
       ipAddress: req.ip,
     });
     if (mobileApp) {
-      return res.redirect('frianzo://oauth/callback?error=google_auth_failed');
+      // Suspended-account gate (2026-12-01): distinct error so the app can
+      // show the suspended screen instead of the generic login failure.
+      const error = err instanceof ApiError && err.code === 'ACCOUNT_SUSPENDED' ? 'account_suspended' : 'google_auth_failed';
+      return res.redirect(`frianzo://oauth/callback?error=${error}`);
     }
-    res.redirect(`${env.frontendUrl}/login?error=google_auth_failed`);
+    // Suspended-account gate (2026-12-01): distinct error so the frontend
+    // can show the suspended screen instead of the generic login failure.
+    const error = err instanceof ApiError && err.code === 'ACCOUNT_SUSPENDED' ? 'account_suspended' : 'google_auth_failed';
+    res.redirect(`${env.frontendUrl}/login?error=${error}`);
   }
 }
 

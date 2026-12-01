@@ -319,7 +319,9 @@ function searchMatchRank(user: { username: string | null; displayName: string | 
 
 export async function searchUsers(query: string, currentUserId?: string) {
   const candidates = await prisma.user.findMany({
-    where: { OR: [{ username: { contains: query } }, { displayName: { contains: query } }] },
+    // Suspended-author gate (2026-12-01): suspended/deactivated users
+    // never appear in people search.
+    where: { accountStatus: 'active', OR: [{ username: { contains: query } }, { displayName: { contains: query } }] },
     take: 100,
   });
 

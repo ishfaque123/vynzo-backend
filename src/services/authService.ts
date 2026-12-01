@@ -54,6 +54,12 @@ async function loginWithGoogleIdentity(
   if (!user && normalizedEmail) {
     const emailUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (emailUser) {
+      // Suspended-account gate (2026-12-01): distinct 403 so the Google
+      // callback can redirect to ?error=account_suspended. Deactivated
+      // keeps the generic error below.
+      if (emailUser.accountStatus === 'suspended') {
+        throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+      }
       if (emailUser.accountStatus !== 'active') {
         throw new ApiError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is not active.');
       }
@@ -90,6 +96,12 @@ async function loginWithGoogleIdentity(
   }
 
   if (!isNewUser) {
+    // Suspended-account gate (2026-12-01): distinct 403 so the Google
+    // callback can redirect to ?error=account_suspended. Deactivated
+    // keeps the generic error below.
+    if (user.accountStatus === 'suspended') {
+      throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+    }
     if (user.accountStatus !== 'active') {
       throw new ApiError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is not active.');
     }
@@ -265,6 +277,9 @@ export async function loginWithEmail(email: string, deviceToken?: string, meta?:
     }
   }
 
+  if (user && user.accountStatus === 'suspended') {
+    throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'This account is suspended.');
+  }
   if (user && user.accountStatus !== 'active') {
     throw new ApiError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is not active.');
   }

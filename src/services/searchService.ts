@@ -66,6 +66,9 @@ export async function searchContent(
       where: {
         visibility: 'public',
         content: { contains: q },
+        // Suspended-author gate (2026-12-01): suspended/deactivated
+        // authors' posts never appear in content search.
+        user: { accountStatus: 'active' },
         ...(hiddenIds.length ? { id: { notIn: hiddenIds } } : {}),
         ...(blockedIds.size ? { userId: { notIn: [...blockedIds] } } : {}),
       },
@@ -86,6 +89,9 @@ export async function searchContent(
     const reelCandidates = await prisma.reel.findMany({
       where: {
         caption: { contains: q },
+        // Suspended-author gate (2026-12-01): suspended/deactivated
+        // authors' reels never appear in content search.
+        user: { accountStatus: 'active' },
         ...(blockedIds.size ? { userId: { notIn: [...blockedIds] } } : {}),
       },
       include: {
