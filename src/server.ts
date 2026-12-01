@@ -148,7 +148,8 @@ async function start() {
     setInterval(runViralCheck, VIRAL_CHECK_INTERVAL_MS);
 
     if (aiAgentsEnabled) {
-      // AI poster accounts: ~1 original post/day each, staggered
+      // AI poster accounts: posting DISABLED by owner order 2026-12-01
+      // (bots never post); the cycle still runs on a timer but no-ops.
       async function runPoster() {
         try {
           await runPosterCycle();
@@ -171,7 +172,8 @@ async function start() {
       setTimeout(runLikes, 10 * 60 * 1000);
       setInterval(runLikes, LIKE_CYCLE_MS);
 
-      // AI outreach accounts: one-time friendly follow invite per user, daily
+      // AI outreach accounts — DISABLED by owner order 2026-12-01
+      // (bots never message anyone); the cycle still runs but no-ops.
       async function runOutreach() {
         try {
           await runOutreachCycle();
@@ -182,7 +184,8 @@ async function start() {
       setTimeout(runOutreach, 5 * 60 * 1000);
       setInterval(runOutreach, OUTREACH_CYCLE_MS);
 
-      // AI engager accounts: like, follow, comment like real users (every 3 hours)
+      // AI engager accounts: like + comment + view only (owner order 2026-12-01,
+      // no follows) like real users (every 3 hours)
       async function runEngagers() {
         try {
           await runEngagerCycle();
@@ -193,7 +196,8 @@ async function start() {
       setTimeout(runEngagers, 15 * 60 * 1000);
       setInterval(runEngagers, 3 * 60 * 60 * 1000);
 
-      // AI engagers follow back anyone who follows them (every hour)
+      // AI engagers follow back — DISABLED by owner order 2026-12-01
+      // (bots never follow); the cycle still runs but no-ops.
       async function runFollowBacks() {
         try {
           await runFollowBackCycle();
@@ -204,7 +208,8 @@ async function start() {
       setTimeout(runFollowBacks, 20 * 60 * 1000);
       setInterval(runFollowBacks, 60 * 60 * 1000);
 
-      // AI engagers post original content like real users (every 6 hours)
+      // AI engagers post original content — DISABLED by owner order
+      // 2026-12-01 (bots never post); the cycle still runs but no-ops.
       async function runEngagerPosts() {
         try {
           await runEngagerPostCycle();
@@ -253,7 +258,8 @@ async function start() {
       setTimeout(runViewerPosts, 35 * 60 * 1000);
       setInterval(runViewerPosts, 2 * 60 * 60 * 1000);
 
-      // AI viewers create daily posts (every 6 hours, 15-25 posters per cycle)
+      // AI viewers create daily posts — DISABLED by owner order 2026-12-01
+      // (bots never post); the cycle still runs but no-ops.
       async function runViewerCreates() {
         try {
           await runViewerCreatePostCycle();
@@ -264,7 +270,8 @@ async function start() {
       setTimeout(runViewerCreates, 50 * 60 * 1000);
       setInterval(runViewerCreates, 6 * 60 * 60 * 1000);
 
-      // AI engagers post daily stories like real users (every 8 hours)
+      // AI engagers post daily stories — DISABLED by owner order 2026-12-01
+      // (bots never create stories); the cycle still runs but no-ops.
       async function runEngagerStories() {
         try {
           await runEngagerStoryCycle();
@@ -275,7 +282,8 @@ async function start() {
       setTimeout(runEngagerStories, 60 * 60 * 1000);
       setInterval(runEngagerStories, 8 * 60 * 60 * 1000);
 
-      // Welcome new users: engagers follow newcomers (every 30 min)
+      // Welcome new users — DISABLED by owner order 2026-12-01
+      // (bots never follow); the cycle still runs but no-ops.
       async function runWelcomeNewUsers() {
         try {
           await runNewUserWelcomeCycle();

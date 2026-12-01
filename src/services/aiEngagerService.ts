@@ -106,38 +106,13 @@ async function getEngagerAgents() {
   return agents;
 }
 
-// Follow back anyone who followed the engager but isn't followed back yet
-// NATURAL TIMING: random subset of agents, random delays — never all at once.
+// Follow-back cycle — DISABLED by owner order 2026-12-01: bots ONLY like +
+// comment + view; they must NEVER follow anyone (not even a follow-back). The
+// function stays (server.ts calls it on a timer) but returns immediately.
 export async function runFollowBackCycle() {
-  const agents = await getEngagerAgents();
-  // Only 2-5 random agents do follow-backs per cycle
-  const activeAgents = agents.sort(() => Math.random() - 0.5).slice(0, 2 + Math.floor(Math.random() * 4));
-  for (const agent of activeAgents) {
-    if (!agent.userId) continue;
-    try {
-      // Find followers not yet followed back
-      const followers = await prisma.follow.findMany({
-        where: { followingId: agent.userId },
-        select: { followerId: true },
-        take: 50,
-      });
-      for (const f of followers) {
-        const alreadyFollowing = await prisma.follow.findFirst({
-          where: { followerId: agent.userId, followingId: f.followerId },
-        });
-        if (!alreadyFollowing) {
-          await prisma.follow.create({
-            data: { followerId: agent.userId, followingId: f.followerId },
-          });
-          console.log(`[ai-engager] @${agent.username} followed back user ${f.followerId}`);
-          // Random delay 1-10 minutes (human-like, not instant bot)
-          await new Promise((r) => setTimeout(r, 60000 + Math.random() * 540000));
-        }
-      }
-    } catch (e: any) {
-      console.error(`[ai-engager] follow-back failed for @${agent.username}:`, e.message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never follow (like + comment + view only).
+  console.log('[ai-engager] Follow-back cycle skipped: bots never follow (like + comment + view only).');
+  return;
 }
 
 // --- Engager-generated posts: act like real people who post, not just engage ---
@@ -217,161 +192,42 @@ async function generateEngagerPostContent(persona: EngagerPersona, topicOverride
   return text;
 }
 
-// 2-4 random engagers create an original post per cycle (like real active users)
+// Engager post cycle — DISABLED by owner order 2026-12-01: AI/bot accounts
+// must NEVER post, not even once. The function stays (server.ts calls it on
+// a timer) but returns immediately: no content is generated and no post is
+// created, so no AI credits are spent. Like/comment/view are separate
+// cycles and continue as before.
 export async function runEngagerPostCycle() {
   // PAUSED by user 2026-10-18: AI posting disabled, likes/comments still active
   if (process.env.AI_POSTING_PAUSED === 'true') return;
-  const agents = await getEngagerAgents();
-  if (agents.length === 0) return;
-
-  // PEAK TIME BOOST (user-ordered 2026-10-17): 7-10 PM PKT is when most users
-  // are online. Post more during peak (4-6 agents), less off-peak (1-2 agents).
-  const pktHour = (new Date().getUTCHours() + 5) % 24; // UTC+5 = PKT
-  const isPeakTime = pktHour >= 19 && pktHour < 22; // 7 PM - 10 PM PKT
-  const isDeadTime = pktHour >= 2 && pktHour < 6; // 2 AM - 6 AM PKT
-
-  const shuffled = agents.sort(() => Math.random() - 0.5);
-  let posterCount: number;
-  if (isPeakTime) {
-    posterCount = 4 + Math.floor(Math.random() * 3); // 4-6 during peak
-  } else if (isDeadTime) {
-    posterCount = 1; // minimal at night
-  } else {
-    posterCount = 2 + Math.floor(Math.random() * 3); // 2-4 normal
-  }
-  const posters = shuffled.slice(0, posterCount);
-  console.log(`[ai-engager] Post cycle: ${posterCount} posters (PKT hour: ${pktHour}, peak: ${isPeakTime})`);
-
-  for (const agent of posters) {
-    if (!agent.userId) continue;
-    try {
-      const persona = ENGAGER_PERSONAS.find((p) => p.username === agent.username);
-      if (!persona) continue;
-      // Skip if posted in the last 20 hours (don't spam)
-      const lastPost = await prisma.post.findFirst({
-        where: { userId: agent.userId },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (lastPost && Date.now() - lastPost.createdAt.getTime() < 20 * 60 * 60 * 1000) continue;
-
-      const { createPost } = await import('./postService');
-      // 30% of posts include a picture (like real users)
-      let imageUrl: string | undefined;
-      let bgStyle: typeof BG_STYLES[number] | undefined;
-      let topicOverride: string | undefined;
-      if (Math.random() < 0.3) {
-        const pic = PICTURE_POOL[Math.floor(Math.random() * PICTURE_POOL.length)];
-        imageUrl = pic.url;
-        topicOverride = pic.topic;
-      } else {
-        bgStyle = BG_STYLES[Math.floor(Math.random() * BG_STYLES.length)];
-      }
-      const content = await generateEngagerPostContent(persona, topicOverride);
-      if (!content) continue;
-      await createPost(agent.userId, content, imageUrl, 'public', [], 'everyone', bgStyle, persona.city, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
-      console.log(`[ai-engager] @${agent.username} posted: ${content.substring(0, 50)}...`);
-      // Human gap 10-30 min between posters
-      await new Promise((r) => setTimeout(r, 600000 + Math.random() * 1200000));
-    } catch (e: any) {
-      console.error(`[ai-engager] post failed for @${agent.username}:`, e.message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never post (zero posts).
+  console.log('[ai-engager] Post cycle skipped: AI posting disabled by owner (bots never post).');
+  return;
 }
 
-// --- New user welcome: engagers follow + welcome new users ---
-// User-ordered 2026-10-17: when someone new joins, an engager follows them.
+// New-user welcome cycle — DISABLED by owner order 2026-12-01: bots ONLY
+// like + comment + view; they must NEVER follow anyone (including welcoming new
+// users with a follow). The function stays (server.ts calls it on a timer)
+// but returns immediately.
 export async function runNewUserWelcomeCycle() {
-  const agents = await getEngagerAgents();
-  if (agents.length === 0) return;
-
-  // Find users created in the last 2 hours who haven't been welcomed
-  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-  const agentUserIds = new Set(agents.map((a) => a.userId).filter(Boolean) as string[]);
-  const newUsers = await prisma.user.findMany({
-    where: {
-      createdAt: { gte: twoHoursAgo },
-      accountStatus: 'active',
-      id: { notIn: [...agentUserIds] }, // exclude AI agents
-    },
-    select: { id: true, username: true },
-    take: 10,
-  });
-
-  for (const newUser of newUsers) {
-    try {
-      // Check if already welcomed (any engager follows them)
-      const alreadyWelcomed = await prisma.follow.findFirst({
-        where: { followerId: { in: [...agentUserIds] }, followingId: newUser.id },
-      });
-      if (alreadyWelcomed) continue;
-
-      // Pick a random engager to welcome
-      const welcomer = agents[Math.floor(Math.random() * agents.length)];
-      if (!welcomer.userId) continue;
-
-      // Follow the new user
-      await prisma.follow.create({
-        data: { followerId: welcomer.userId, followingId: newUser.id },
-      }).catch(() => {}); // ignore if already follows
-
-      console.log(`[ai-engager] @${welcomer.username} welcomed new user @${newUser.username}`);
-      
-      // Small delay between welcomes
-      await new Promise((r) => setTimeout(r, 60000 + Math.random() * 120000));
-    } catch (e: any) {
-      console.error(`[ai-engager] welcome failed for @${newUser.username}:`, e.message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never follow (like + comment + view only).
+  console.log('[ai-engager] Welcome cycle skipped: bots never follow (like + comment + view only).');
+  return;
 }
 
-// --- Story cycle: engagers post daily stories (24h) like real users ---
-// User-ordered 2026-10-17: 10 accounts should post stories for more visibility.
+// Story cycle — DISABLED by owner order 2026-12-01: bots ONLY like +
+// comment + view; they must NEVER create stories (or any other content). The
+// function stays (server.ts calls it on a timer) but returns immediately:
+// no story is created.
 export async function runEngagerStoryCycle() {
-  const agents = await getEngagerAgents();
-  if (agents.length === 0) return;
-  const shuffled = agents.sort(() => Math.random() - 0.5);
-  // 3-5 random agents post stories per cycle
-  const posters = shuffled.slice(0, 3 + Math.floor(Math.random() * 3));
-
-  const STORY_BG_COLORS = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F', '#BB8FCE'];
-  const STORY_TEMPLATES = [
-    'Good morning! ☀️ Aaj ka din kaisa guzar raha hai?',
-    'Chai time! ☕ Kaun kaun pi raha hai?',
-    'Weekend plans? 🎉',
-    'Aaj ka mood 😊',
-    'New day, new vibes ✨',
-    'Kya haal hain dosto? 👋',
-    'Friday vibes 🕌',
-    'Cricket dekh rahe ho? 🏏',
-  ];
-
-  for (const agent of posters) {
-    if (!agent.userId) continue;
-    try {
-      // Skip if posted a story in the last 20 hours
-      const lastStory = await prisma.status.findFirst({
-        where: { userId: agent.userId },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (lastStory && Date.now() - lastStory.createdAt.getTime() < 20 * 60 * 60 * 1000) continue;
-
-      const { createStatus } = await import('./statusService');
-      const text = STORY_TEMPLATES[Math.floor(Math.random() * STORY_TEMPLATES.length)];
-      const bgColor = STORY_BG_COLORS[Math.floor(Math.random() * STORY_BG_COLORS.length)];
-      await createStatus(agent.userId, { textContent: text, bgColor, visibility: 'everyone' });
-      console.log(`[ai-engager] @${agent.username} posted story: ${text.substring(0, 30)}...`);
-      // Human gap 5-15 min between story posters
-      await new Promise((r) => setTimeout(r, 300000 + Math.random() * 600000));
-    } catch (e: any) {
-      console.error(`[ai-engager] story failed for @${agent.username}:`, e.message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never create stories (like + comment + view only).
+  console.log('[ai-engager] Story cycle skipped: bots never create stories (like + comment + view only).');
+  return;
 }
 
 // --- Reel engagement: watch reels like a real user, like + comment sometimes ---
 // User-ordered 2026-10-16: engagers must watch reels and engage with them too.
+// Owner order 2026-12-01: bots may like + comment + VIEW (nothing else).
 export async function runEngagerReelCycle() {
   const agents = await getEngagerAgents();
   if (agents.length === 0) return;
@@ -463,10 +319,10 @@ export async function runEngagerCycle() {
       const shuffled = posts.sort(() => Math.random() - 0.5).slice(0, 3 + Math.floor(Math.random() * 3));
 
       for (const post of shuffled) {
-        // NEVER do like+follow+comment together (user-ordered 2026-10-16).
+        // Owner order 2026-12-01: bots ONLY like, comment or view (no follows).
         // Pick ONE action per post like a real user would.
         const roll = Math.random();
-        const action = roll < 0.5 ? 'like' : roll < 0.75 ? 'follow' : 'comment';
+        const action = roll < 0.5 ? 'like' : 'comment';
 
         if (action === 'like') {
           const existingLike = await prisma.like.findFirst({
@@ -474,18 +330,6 @@ export async function runEngagerCycle() {
           });
           if (!existingLike) {
             await prisma.like.create({ data: { userId: agent.userId, postId: post.id } });
-          }
-        } else if (action === 'follow') {
-          const isAIAuthor = await prisma.aIAgent.findFirst({ where: { userId: post.userId } });
-          if (!isAIAuthor) {
-            const existingFollow = await prisma.follow.findFirst({
-              where: { followerId: agent.userId, followingId: post.userId },
-            });
-            if (!existingFollow) {
-              await prisma.follow.create({
-                data: { followerId: agent.userId, followingId: post.userId },
-              });
-            }
           }
         } else {
           const template = VIEWER_EMOJI_COMMENTS[Math.floor(Math.random() * VIEWER_EMOJI_COMMENTS.length)];
@@ -955,39 +799,17 @@ async function generateViewerPostContent(name: string, username: string): Promis
   return text;
 }
 
+/**
+ * Viewer create-post cycle — DISABLED by owner order 2026-12-01: AI/bot
+ * accounts must NEVER post, not even once. The function stays (server.ts
+ * calls it on a timer) but returns immediately: no content is generated
+ * and no post is created, so no AI credits are spent. Reel watching and
+ * post likes/comments are separate cycles and are untouched.
+ */
 export async function runViewerCreatePostCycle() {
   // PAUSED by user 2026-10-18: AI posting disabled, likes/comments still active
   if (process.env.AI_POSTING_PAUSED === 'true') return;
-  const agents = await getViewerAgents();
-  if (agents.length === 0) return;
-
-  // 15-25 random viewers post per cycle (so all 100 post roughly once per day
-  // across multiple cycles)
-  const shuffled = agents.sort(() => Math.random() - 0.5);
-  const posters = shuffled.slice(0, 15 + Math.floor(Math.random() * 11));
-  console.log(`[ai-viewer] Create post cycle: ${posters.length} posters`);
-
-  for (const agent of posters) {
-    if (!agent.userId) continue;
-    try {
-      // Skip if posted in the last 20 hours
-      const lastPost = await prisma.post.findFirst({
-        where: { userId: agent.userId },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (lastPost && Date.now() - lastPost.createdAt.getTime() < 20 * 60 * 60 * 1000) continue;
-
-      const { createPost } = await import('./postService');
-      const bgStyle = BG_STYLES[Math.floor(Math.random() * BG_STYLES.length)];
-      const content = await generateViewerPostContent(agent.name || agent.username, agent.username);
-      if (!content) continue;
-      await createPost(agent.userId, content, undefined, 'public', [], 'everyone', bgStyle, undefined, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
-      console.log(`[ai-viewer] @${agent.username} posted: ${content.substring(0, 50)}...`);
-      // Human gap 5-15 min between posters
-      await new Promise((r) => setTimeout(r, 300000 + Math.random() * 600000));
-    } catch (e: any) {
-      console.error(`[ai-viewer] post failed for @${agent.username}:`, e.message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never post (zero posts).
+  console.log('[ai-viewer] Create post cycle skipped: AI posting disabled by owner (bots never post).');
+  return;
 }

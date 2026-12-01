@@ -121,14 +121,18 @@ export async function getMyDailyPostStatus(userId: string) {
   return { postedToday: count, remaining: Math.max(0, env.postDailyLimit - count) };
 }
 
-export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { skipDailyLimit?: boolean; imageDimensions?: { width: number; height: number } | null }) {
+export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { systemAnnouncement?: boolean; imageDimensions?: { width: number; height: number } | null }) {
   const limitedTaggedUserIds = [...new Set(taggedUserIds)].slice(0, 2);
   // Daily limit (owner order 2026-11-30): 1 composed post per user per
   // rolling 24 hours, same window as the reel limit. Count + insert run
   // in one Serializable transaction so two simultaneous submits cannot
-  // both slip under the limit. System-generated posts (profile-picture
-  // announcement, AI agent posts) pass skipDailyLimit: true — they are
-  // not posts the user composed.
+  // both slip under the limit. The limit applies to EVERYONE — humans
+  // and AI agent accounts alike (owner order 2026-12-01: AI posts were
+  // bypassing it via a general bypass flag, and AI accounts now never
+  // post at all). The ONLY exception is the profile-picture system
+  // announcement (uploadController), which the user never composed; it
+  // passes systemAnnouncement: true. No AI service may pass that flag —
+  // it is a restricted announcement permission, not a general limit bypass.
   // A Serializable transaction can still fail with P2034 when two
   // submits race (double-tap): the loser must not surface a 500. Retry
   // the whole transaction like the reaction services do (likeService /
@@ -141,7 +145,7 @@ export async function createPost(userId: string, content: string, imageUrl?: str
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       post = await prisma.$transaction(async (tx) => {
-        if (!opts?.skipDailyLimit) {
+        if (!opts?.systemAnnouncement) {
           const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
           const recentCount = await tx.post.count({ where: { userId, originalPostId: null, createdAt: { gt: oneDayAgo } } });
           if (recentCount >= env.postDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
@@ -156,7 +160,7 @@ export async function createPost(userId: string, content: string, imageUrl?: str
       const retryable = err?.code === 'P2034' || err?.code === 'P2002';
       if (!retryable) throw err;
       if (attempt === 3) {
-        if (!opts?.skipDailyLimit) {
+        if (!opts?.systemAnnouncement) {
           const status = await getMyDailyPostStatus(userId);
           if (status.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
         }

@@ -1,5 +1,4 @@
 import { prisma } from '../config/prisma';
-import { createPost } from './postService';
 
 const CF_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID ?? '';
 const CF_AI_TOKEN = process.env.CLOUDFLARE_AI_TOKEN ?? '';
@@ -329,35 +328,18 @@ export async function generatePosterContent(agent: PosterAgent): Promise<{ conte
 }
 
 /**
- * One poster cycle: every agent that hasn't posted in MIN_HOURS_BETWEEN_POSTS
- * gets one fresh AI-generated post. Called on a timer from server.ts.
+ * Poster cycle — DISABLED by owner order 2026-12-01: AI/bot accounts must
+ * NEVER post, not even once. The function stays (server.ts calls it on a
+ * timer) but returns immediately: no content is generated and no post is
+ * created, so no AI credits are spent. Like/comment/view are separate
+ * cycles and continue as before.
  */
 export async function runPosterCycle() {
   // PAUSED by user 2026-10-18: AI posting disabled, likes/comments still active
   if (process.env.AI_POSTING_PAUSED === 'true') return;
-  const agents = await getPosterAgents();
-  if (!agents.length) return;
-
-  const cutoff = new Date(Date.now() - MIN_HOURS_BETWEEN_POSTS * 60 * 60 * 1000);
-
-  for (const agent of agents) {
-    try {
-      const lastPost = await prisma.post.findFirst({
-        where: { userId: agent.userId },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      });
-      if (lastPost && lastPost.createdAt > cutoff) continue; // posted recently, skip
-
-      const generated = await generatePosterContent(agent);
-      if (!generated) continue;
-
-      await createPost(agent.userId, generated.content, undefined, 'public', generated.taggedUserIds, undefined, undefined, undefined, { skipDailyLimit: true }); // AI agent post: system-generated, not a post the user composed (daily limit does not apply)
-      console.log(`[ai-poster] @${agent.username} posted: ${generated.content.substring(0, 60)}...`);
-    } catch (err) {
-      console.error(`[ai-poster] cycle failed for @${agent.username}:`, (err as Error).message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never post (zero posts).
+  console.log('[ai-poster] Poster cycle skipped: AI posting disabled by owner (bots never post).');
+  return;
 }
 
 export { POSTER_CYCLE_MS };

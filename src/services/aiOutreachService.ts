@@ -164,51 +164,14 @@ async function findUncontactedUsers(agentUserId: string, limit: number) {
 }
 
 /**
- * One outreach cycle: each agent messages up to OUTREACH_PER_AGENT_PER_DAY
- * real users it has never contacted. One user is messaged only once ever
- * (per agent). Called daily from server.ts.
+ * Outreach cycle — DISABLED by owner order 2026-12-01: bots ONLY like +
+ * comment + view; they must NEVER message anyone. The function stays (server.ts
+ * calls it daily) but returns immediately: no DM is sent.
  */
 export async function runOutreachCycle() {
-  const agents = await getOutreachAgents();
-  if (!agents.length) return;
-
-  for (const agent of agents) {
-    try {
-      const targets = await findUncontactedUsers(agent.userId, OUTREACH_PER_AGENT_PER_DAY);
-      let sent = 0;
-      for (const target of targets) {
-        try {
-          const convo = await getOrCreateConversation(agent.userId, target.id);
-          // Double-check: skip if this agent already sent anything here
-          const alreadySent = await prisma.message.findFirst({
-            where: { conversationId: convo.id, senderId: agent.userId },
-            select: { id: true },
-          });
-          if (alreadySent) continue;
-
-          await prisma.message.create({
-            data: {
-              conversationId: convo.id,
-              senderId: agent.userId,
-              content: agent.outreachText,
-            },
-          });
-          // Bump conversation for inbox ordering
-          await prisma.conversation.update({
-            where: { id: convo.id },
-            data: { updatedAt: new Date() },
-          }).catch(() => {});
-          sent++;
-        } catch (err: any) {
-          // Respect blocks / message permissions — skip silently
-          continue;
-        }
-      }
-      if (sent > 0) console.log(`[ai-outreach] @${agent.username} messaged ${sent} new user(s)`);
-    } catch (err) {
-      console.error(`[ai-outreach] cycle failed for @${agent.username}:`, (err as Error).message?.substring(0, 100));
-    }
-  }
+  // Owner order 2026-12-01: bots never message anyone (like + comment + view only).
+  console.log('[ai-outreach] Outreach cycle skipped: bots never message anyone (like + comment + view only).');
+  return;
 }
 
 export { OUTREACH_CYCLE_MS };
@@ -296,13 +259,15 @@ export async function seedOfficialFollows() {
     }
     if (badFollows.length > 0) console.log(`[ai-outreach] removed ${badFollows.length} @frienzo -> AI follow(s)`);
 
-    // 2. EVERY account on the app follows @frienzo (batched, idempotent)
+    // 2. EVERY REAL (human) account on the app follows @frienzo (batched,
+    // idempotent). AI accounts are EXCLUDED — owner order 2026-12-01: bots
+    // never follow anyone (like + comment + view only).
     let allFollowed = 0;
     const BATCH = 200;
     let cursor: string | undefined = undefined;
     while (true) {
       const users: { id: string }[] = await prisma.user.findMany({
-        where: { accountStatus: 'active', id: { not: official.id } },
+        where: { accountStatus: 'active', id: { notIn: [official.id, ...aiUserIds] } },
         select: { id: true },
         take: BATCH,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -322,20 +287,10 @@ export async function seedOfficialFollows() {
     }
     if (allFollowed > 0) console.log(`[ai-outreach] ${allFollowed} account(s) now follow @frienzo`);
 
-    // 3. Every AI account follows every other AI account (full mesh)
-    let meshCount = 0;
-    for (const followerId of aiUserIds) {
-      for (const followingId of aiUserIds) {
-        if (followerId === followingId) continue;
-        const existing = await prisma.follow.findUnique({
-          where: { followerId_followingId: { followerId, followingId } },
-        });
-        if (existing) continue;
-        await prisma.follow.create({ data: { followerId, followingId } });
-        meshCount++;
-      }
-    }
-    if (meshCount > 0) console.log(`[ai-outreach] AI mesh: ${meshCount} new follow(s) between AI accounts`);
+    // 3. AI mesh REMOVED by owner order 2026-12-01: bots ONLY like +
+    // comment + view; AI accounts must NEVER follow each other (or anyone).
+    // Existing AI->AI follows are left in the database (no data deletion);
+    // no new ones are created.
   } catch (err) {
     console.error('[ai-outreach] official follows failed:', (err as Error).message?.substring(0, 100));
   }
@@ -381,12 +336,15 @@ export async function backfillOfficialFollows() {
       console.log('[auto-follow] @frienzo not found, skipping backfill');
       return;
     }
+    // Owner order 2026-12-01: bots never follow anyone — exclude AI accounts
+    // from the auto-follow (only real human users auto-follow @frienzo).
+    const aiUserIds = (await prisma.aIAgent.findMany({ where: { userId: { not: null } }, select: { userId: true } })).map((a) => a.userId!);
     let added = 0;
     const BATCH = 200;
     let cursor: string | undefined = undefined;
     while (true) {
       const users: { id: string }[] = await prisma.user.findMany({
-        where: { accountStatus: 'active', id: { not: official.id } },
+        where: { accountStatus: 'active', id: { notIn: [official.id, ...aiUserIds] } },
         select: { id: true },
         take: BATCH,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

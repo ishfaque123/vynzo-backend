@@ -30,10 +30,12 @@ export async function uploadAvatarHandler(req: Request, res: Response, next: Nex
     const displayName = user.displayName || user.username;
     // Only create the post if we have a name (skip "Someone" posts).
     // System-generated announcement, not a post the user composed, so
-    // it bypasses the daily post limit (owner order 2026-11-30).
+    // it uses the restricted systemAnnouncement bypass (owner order
+    // 2026-11-30). This is the ONLY caller allowed to bypass the daily
+    // post limit; AI/bot accounts never post at all (owner order 2026-12-01).
     if (displayName) {
       const imageDimensions = avatarImg.width && avatarImg.height ? { width: avatarImg.width, height: avatarImg.height } : null;
-      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public', undefined, undefined, undefined, undefined, { skipDailyLimit: true, imageDimensions }).catch(() => {});
+      createPost(req.user!.id, `${displayName} updated their profile picture`, url, 'public', undefined, undefined, undefined, undefined, { systemAnnouncement: true, imageDimensions }).catch(() => {});
     }
   } catch (err) { next(err); }
 }
