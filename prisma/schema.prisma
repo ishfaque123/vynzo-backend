@@ -72,7 +72,22 @@ enum NotificationType {
   messaging_restricted
   viral_post
   boost_approved
+  account_activated
   follower_milestone
+  friend_request
+  friend_request_accepted
+}
+
+// Friend requests (2026-12-02, owner order): a real request/accept
+// system for private accounts, Facebook-style. Tapping "Add Friend" on
+// a private account sends a request (button shows "Requested"); the
+// receiver accepts or declines it on the Friend Requests page, and only
+// on accept do the two follows get created (mutual friends).
+enum FriendRequestStatus {
+  pending
+  accepted
+  declined
+  cancelled
 }
 
 enum VerificationRequestStatus {
@@ -177,6 +192,8 @@ model User {
   commentReactions       CommentReaction[]
   following              Follow[]          @relation("Following")
   followers              Follow[]          @relation("Followers")
+  friendRequestsSent     FriendRequest[]   @relation("FriendRequestsSent")
+  friendRequestsReceived FriendRequest[]   @relation("FriendRequestsReceived")
   tags                   PostTag[]
   commentTags            CommentTag[]
   notificationsReceived  Notification[]    @relation("NotificationsReceived")
@@ -394,6 +411,29 @@ model Follow {
   @@unique([followerId, followingId])
   @@index([followingId])
   @@map("follows")
+}
+
+// Friend request (2026-12-02, owner order): one row per (sender,
+// receiver) pair — the unique constraint means only one live request
+// can exist between two people. A declined/cancelled request is
+// re-opened (status back to pending) on a re-send, never duplicated.
+// Accepting creates follows in BOTH directions (mutual friends).
+model FriendRequest {
+  id          String              @id @default(uuid())
+  senderId    String              @map("sender_id")
+  receiverId  String              @map("receiver_id")
+  status      FriendRequestStatus @default(pending)
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+  respondedAt DateTime?           @map("responded_at")
+
+  sender   User @relation("FriendRequestsSent", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("FriendRequestsReceived", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, receiverId])
+  @@index([receiverId, status])
+  @@index([senderId, status])
+  @@map("friend_requests")
 }
 
 model Notification {

@@ -33,6 +33,13 @@ export const env = {
   emailLoginEnabled: Boolean(process.env.HOSTINGER_MAIL_API_TOKEN && process.env.HOSTINGER_MAILBOX_RESOURCE_ID),
   hostingerMailApiToken: process.env.HOSTINGER_MAIL_API_TOKEN || '',
   hostingerMailboxResourceId: process.env.HOSTINGER_MAILBOX_RESOURCE_ID || '',
+  // Contact matching (Find Friends onboarding step). Optional on purpose
+  // (like the PayFast settings above): the server must still boot when
+  // it is not configured, and the contact endpoints answer 503
+  // CONTACT_MATCH_NOT_CONFIGURED instead. The secret is used only to
+  // derive the per-user daily salt for HMAC hashing — set it only in
+  // the server environment, never in code or in the repo.
+  contactMatchSecret: process.env.CONTACT_MATCH_SECRET || '',
   // PayFast (Pakistan) hosted checkout for the paid Blue Tick. These
   // are optional on purpose (like the Hostinger mail settings above):
   // the server must still boot when payments are not configured, and

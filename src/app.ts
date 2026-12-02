@@ -36,6 +36,8 @@ import tagRoutes from './routes/tagRoutes';
 import searchRoutes from './routes/searchRoutes';
 import videoGenRoutes from './routes/videoGenRoutes';
 import aiAssistantRoutes from './routes/aiAssistantRoutes';
+import suggestionRoutes from './routes/suggestionRoutes';
+import friendRequestRoutes from './routes/friendRequestRoutes';
 
 export const app = express();
 
@@ -88,6 +90,8 @@ app.use('/api/geo', geoRoutes);
 app.use('/api/settings', settingsRoutes)
 app.use('/api/video-gen', videoGenRoutes);
 app.use('/api/ai-assistant', aiAssistantRoutes);
+app.use('/api/suggestions', suggestionRoutes);
+app.use('/api/friend-requests', friendRequestRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

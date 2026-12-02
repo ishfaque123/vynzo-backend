@@ -19,23 +19,19 @@ async function ensureDetailColumn() {
   detailColReady = true;
 }
 
-// Ensure the notifications.type enum includes follower_milestone (safe:
-// only ever APPENDS the new value to the enum, never removes or reorders).
+// The notifications.type enum is changed ONLY by the Prisma migration
+// (20261202123000_friend_requests adds 'friend_request' +
+// 'friend_request_accepted' and records 'account_activated', which the
+// runtime used to append here). The old runtime ALTER is gone: it ran
+// at boot with no concurrency control, so two instances restarting
+// together could ALTER the same column at once, and a swallowed
+// failure left the server running with the old enum while
+// friend-request INSERTs then failed. This is now a no-op kept so
+// createNotification's call site does not change; the migration is
+// the single source of truth for the enum.
 let milestoneEnumReady = false;
 async function ensureMilestoneEnum() {
   if (milestoneEnumReady) return;
-  try {
-    const rows: any[] = await prisma.$queryRawUnsafe(
-      `SELECT COLUMN_TYPE AS t FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications' AND COLUMN_NAME = 'type'`
-    );
-    const colType = String(rows[0]?.t ?? '');
-    if (!colType.includes('follower_milestone')) {
-      await prisma.$executeRawUnsafe(`ALTER TABLE notifications MODIFY COLUMN type ENUM('follow','post_like','post_comment','comment_like','comment_reply','post_share','new_device_login','account_restricted','account_banned','reel_like','reel_comment','reel_reply','comment_mention','verification_approved','verification_rejected','comment_removed','post_removed','reel_removed','messaging_restricted','viral_post','boost_approved','account_activated','follower_milestone')`);
-      console.log('[notifications] added follower_milestone to type enum');
-    }
-  } catch (err) {
-    console.error('[notifications] milestone enum ensure failed', err);
-  }
   milestoneEnumReady = true;
 }
 
@@ -68,7 +64,10 @@ type NotificationType =
   | 'reel_removed'
   | 'messaging_restricted'
   | 'boost_approved'
-  | 'follower_milestone';
+  | 'account_activated'
+  | 'follower_milestone'
+  | 'friend_request'
+  | 'friend_request_accepted';
 
 // Toggle-style actions (like/unlike, follow/unfollow) must not notify the
 // same person about the same thing again and again.
@@ -255,6 +254,9 @@ const PUSH_TEXT: Record<string, (name: string, others: number, reaction?: string
   // the moderation reasons above — display-only, not stored
   boost_approved: (n, o, r) => (r === 'reel' ? 'Your reel boost is approved' : 'Your post boost is approved'),
   follower_milestone: (n, o, r) => (r ? `You reached ${r} followers!` : 'You reached a new follower milestone!'),
+  // Owner's exact wording (2026-12-02): "[Name] sent you a friend request".
+  friend_request: (n, o) => `${withOthers(n, o)} sent you a friend request`,
+  friend_request_accepted: (n, o) => `${withOthers(n, o)} accepted your friend request`,
 };
 
 // Action-only push bodies for person notifications: the person's name moves
@@ -284,7 +286,7 @@ const GROUPED_TYPES = new Set<string>([
 function prefCategoryFor(type: string): string | null {
   if (type.endsWith('_like')) return 'likes';
   if (type === 'post_comment' || type === 'comment_reply' || type === 'reel_comment' || type === 'reel_reply') return 'comments';
-  if (type === 'follow') return 'follows';
+  if (type === 'follow' || type === 'friend_request' || type === 'friend_request_accepted') return 'follows';
   if (type === 'comment_mention') return 'mentions';
   if (type === 'post_share') return 'shares';
   if (type === 'viral_post') return 'viral';
@@ -389,6 +391,8 @@ async function sendPushForNotification(params: NotificationParams) {
   ) {
     url = '/community-guidelines';
   } else if (params.type === 'follow' && username) url = `/u/${username}`;
+  else if (params.type === 'friend_request') url = '/friend-requests';
+  else if (params.type === 'friend_request_accepted' && username) url = `/u/${username}`;
   else if (params.reelId) url = `/reels?id=${params.reelId}`;
   else if (params.postId) url = `/post/${params.postId}`;
   const tag = grouped ? `${params.type}:${params.postId ?? ''}:${params.commentId ?? ''}:${params.reelId ?? ''}` : undefined;

@@ -4,6 +4,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { createNotification } from './notificationService';
 import { isEitherBlocked } from './blockService';
 import { checkFollowerMilestones } from './achievementService';
+import { lockUserRowsForFriendCheck } from './friendLimitLock';
 
 const FRIEND_LIMIT = 5000;
 const FOLLOW_LIST_LIMIT = 20;
@@ -38,6 +39,20 @@ export async function toggleFollow(followerId: string, followingId: string) {
           await tx.follow.delete({ where: { id: existing.id } });
           return { following: false, shouldNotify: false };
         }
+
+        // Creating this follow can form a mutual friendship — if the
+        // target already follows back, or follows back concurrently —
+        // which grows BOTH users' mutual-friend counts. Lock both
+        // user rows (ascending id order, via the shared helper — the
+        // same lock acceptRequest takes) BEFORE checking the reverse
+        // follow and the cap, and hold the locks for the whole
+        // check + create, so a concurrent accept cannot interleave
+        // and push either user over the 5,000 cap. The lock goes
+        // before the reverse-follow check on purpose: the reverse
+        // follow can appear between the check and the create, and
+        // locking first closes that gap too. Unfollow (above) takes
+        // no lock: deleting a follow can only shrink the counts.
+        await lockUserRowsForFriendCheck(tx, [followerId, followingId]);
 
         const reverseExists = await tx.follow.findUnique({
           where: { followerId_followingId: { followerId: followingId, followingId: followerId } },
