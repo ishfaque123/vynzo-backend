@@ -264,7 +264,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // for them (and a null id would throw inside the Prisma filters), so the
   // queries are skipped entirely. The ranking below then runs on pure
   // popularity + freshness, exactly like a brand-new account.
-  const [viewHistory, likeHistory, followRows, currentUser, userInterests, notInterestedList] = await Promise.all([
+  const [viewHistory, likeHistory, followRows, currentUser, userInterests, notInterestedList, contactRows] = await Promise.all([
     // Recent views with watch time (last 200)
     currentUserId
       ? prisma.$queryRawUnsafe<Array<{ reel_id: string; user_id: string; watch_sec: number; completed: number }>>(
@@ -292,7 +292,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     currentUserId
       ? prisma.user.findUnique({
           where: { id: currentUserId },
-          select: { city: true, country: true },
+          select: { city: true, country: true, province: true },
         }).catch(() => null)
       : Promise.resolve(null),
     // User interests for personalization
@@ -303,6 +303,13 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     currentUserId
       ? prisma.user.findUnique({ where: { id: currentUserId }, select: { notInterested: true } }).then(u => Array.isArray(u?.notInterested) ? (u.notInterested as any[]) : []).catch(() => [] as any[])
       : Promise.resolve([] as any[]),
+    // CONTACTS-FIRST FEED (owner order 2026-12-02): the viewer's own
+    // phone contacts who are on Frianzo (user_contacts table). One
+    // ID-only query, into a memory Set for O(1) checks. Guests have
+    // no contacts.
+    currentUserId
+      ? prisma.userContact.findMany({ where: { ownerId: currentUserId }, select: { contactUserId: true } }).catch(() => [] as Array<{ contactUserId: string }>)
+      : Promise.resolve([] as Array<{ contactUserId: string }>),
   ]);
 
   // Build not-interested sets
@@ -319,6 +326,19 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   const creatorStats = new Map<string, { watchTime: number; views: number; likes: number; completed: number }>();
   const likedReelIds = new Set(likeHistory.map((l) => l.reelId));
   const followingSet = new Set(followRows.map((f) => f.followingId));
+  const contactIds = new Set((contactRows || []).map((c) => c.contactUserId));
+  // CONTACTS-FIRST TIERS (owner order 2026-12-02): Tier 0 contacts,
+  // Tier 1 same city, Tier 2 same state/province, Tier 3 same country,
+  // Tier 4 foreign/unknown. A contact in another country is still
+  // Tier 0. Missing location data is never a match (Tier 4). A city
+  // match only counts when the country also matches.
+  const tierOf = (authorId: string, author: { city?: string | null; country?: string | null; province?: string | null } | null | undefined): number => {
+    if (contactIds.has(authorId)) return 0;
+    if (!currentUser || !author || !currentUser.country || !author.country || !isSameCountry(currentUser.country, author.country)) return 4;
+    if (currentUser.city && author.city && currentUser.city.trim().toLowerCase() === author.city.trim().toLowerCase()) return 1;
+    if (currentUser.province && author.province && currentUser.province.trim().toLowerCase() === author.province.trim().toLowerCase()) return 2;
+    return 3;
+  };
 
   // Following tab: only reels from followed creators, chronological order
   const isFollowingFeed = feed === 'following';
@@ -409,7 +429,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: candidateLimit,
     include: {
-      user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
+      user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
       _count: { select: { likes: true, comments: true } },
       // Guests have no user id, and a null userId throws inside the where
       // filter — so the sentinel '' (no real user id) is used instead.
@@ -456,7 +476,10 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     const viewerCountry = normalizeCountry(currentUser?.country);
     // A country is only known for a signed-in user; the extra guard also
     // narrows currentUserId to string for the queries inside this block.
-    if (viewerCountry && currentUserId) {
+    // CONTACTS-FIRST (2026-12-02): the deep pool also tops up CONTACTS'
+    // reels, even contacts abroad (Tier 0, not same-country). So the
+    // block runs when the viewer has a country OR contacts.
+    if ((viewerCountry || contactIds.size > 0) && currentUserId) {
       const deepSeenRows = await prisma.reelView.findMany({
         where: { viewerId: currentUserId },
         select: { reelId: true },
@@ -464,14 +487,14 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       const deepSeenIds = new Set<string>([...viewedReelIds, ...deepSeenRows.map((v) => v.reelId)]);
       const shownIds = new Set(excludeIds.filter((id) => typeof id === 'string' && id.length > 0));
       const pageEnd = shownIds.size + safeOffset + safeLimit;
-      const countSameCountryUnseen = () => {
+      const countTier03Unseen = () => {
         let n = 0;
         for (const r of reels) {
-          if (!deepSeenIds.has(r.id) && !shownIds.has(r.id) && isSameCountry(viewerCountry, r.user?.country)) n++;
+          if (!deepSeenIds.has(r.id) && !shownIds.has(r.id) && (contactIds.has(r.userId) || (viewerCountry && isSameCountry(viewerCountry, r.user?.country)))) n++;
         }
         return n;
       };
-      if (countSameCountryUnseen() <= pageEnd) {
+      if (countTier03Unseen() <= pageEnd) {
         const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600000);
         const deepWhere: any = { ...where, createdAt: { gte: thirtyDaysAgo } };
         const DEEP_CHUNK = 500;
@@ -480,7 +503,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
         let scanned = 0;
         let rounds = 0;
         let deepExhausted = false;
-        while (!deepExhausted && rounds < MAX_DEEP_ROUNDS && countSameCountryUnseen() <= pageEnd) {
+        while (!deepExhausted && rounds < MAX_DEEP_ROUNDS && countTier03Unseen() <= pageEnd) {
           // Explicit type: the rows are pushed into `reels` below, and
           // without it tsc cannot infer the Prisma result type here
           // (TS7022 — the type is referenced by its own initializer
@@ -491,7 +514,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             skip: scanned,
             take: DEEP_CHUNK,
             include: {
-              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
+              user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
               _count: { select: { likes: true, comments: true } },
               likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
               favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
@@ -503,7 +526,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             if (haveIds.has(r.id)) continue;
             // Same private-author rule as the pool filter above.
             if (!(r.userId === currentUserId || !r.user?.isPrivate || followingSet.has(r.userId))) continue;
-            if (!isSameCountry(viewerCountry, r.user?.country)) continue;
+            if (!(contactIds.has(r.userId) || (viewerCountry && isSameCountry(viewerCountry, r.user?.country)))) continue;
             haveIds.add(r.id);
             reels.push(r);
           }
@@ -615,6 +638,17 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // 2. Following bonus (20 points)
     if (followingSet.has(r.userId)) score += 20;
 
+    // 2b. CONTACT BOOST (ChatGPT review, 2026-12-02): Reels are
+    // contacts-PRIORITISED discovery, not contacts-gated. A contact
+    // creator gets a strong +100, but it is only a boost inside the
+    // blended score — it never gates the ranking the way the old tier
+    // sort did. A high-relevance non-contact reel (affinity, watch
+    // quality, engagement, recency, interests) can still outrank a
+    // low-relevance contact reel, and a contact reel is never promoted
+    // on contact status alone: every relevance signal above still
+    // counts for and against it.
+    if (contactIds.has(r.userId)) score += 100;
+
     // 3. Engagement score (0-20 points, log scale)
     const likes = r._count.likes;
     const comments = r._count.comments;
@@ -627,9 +661,18 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     score += recency * 30; // doubled 2026-10-17: new reels get more boost
 
     // 5. Location bonus
+    // CONTACTS-FIRST (2026-12-02): state sits between city (+10) and
+    // country (+5) at +7. A city match only counts when the country
+    // also matches, so two same-named cities in different countries
+    // never match each other. These bonuses order reels WITHIN a tier;
+    // the tier itself (below) orders across tiers.
     if (currentUser && r.user) {
-      if (currentUser.city && r.user.city && currentUser.city === r.user.city) score += 10;
-      else if (isSameCountry(currentUser.country, r.user.country)) score += 5;
+      const sameCountry = currentUser.country && r.user.country && isSameCountry(currentUser.country, r.user.country);
+      const sameCity = sameCountry && currentUser.city && r.user.city && currentUser.city.trim().toLowerCase() === r.user.city.trim().toLowerCase();
+      const sameState = sameCountry && currentUser.province && r.user.province && currentUser.province.trim().toLowerCase() === r.user.province.trim().toLowerCase();
+      if (sameCity) score += 10;
+      else if (sameState) score += 7;
+      else if (sameCountry) score += 5;
     }
 
     // 6. Own reels get slight boost (user wants to see their own)
@@ -662,7 +705,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // the 15 points now; 48 matches FRESH_REEL_HOURS below.
     if (viewedReelIds.includes(r.id) && ageHours >= 48) score -= 15;
 
-    return { reel: r, score };
+    return { reel: r, score, tier: tierOf(r.userId, r.user) };
   });
 
   // Sort For You by BLENDED score (owner-ordered 2026-11-02, C1 fix):
@@ -674,6 +717,17 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // roughly -50..+242 (affinity 50, following 20, engagement 20, recency
   // 30, location 15, own 5, verified 12, real-user 50, interest 40).
   // Ties break by score, then newest, then id (deterministic).
+  // (Following tab stays chronological as fetched from the DB.)
+  // CONTACTS-PRIORITISED DISCOVERY (ChatGPT review, 2026-12-02):
+  // Reels NO LONGER use the five hard tiers as the primary sort key —
+  // that strict gating killed discovery. The order is now the blended
+  // score (relevance + popularity), with the +100 contact boost inside
+  // it, so contacts are strongly favoured but a high-relevance
+  // non-contact reel can appear among the top positions, and discovery
+  // content is mixed in throughout. Home keeps the hard tiers; only
+  // Reels are loosened. The location bonuses above still order reels
+  // within the blended score. Ties break by score, then newest, then
+  // id (deterministic).
   // (Following tab stays chronological as fetched from the DB.)
   if (!isFollowingFeed) {
     const popularityOf = (x: (typeof scored)[number]) => (viewCounts.get(x.reel.id) || 0) + x.reel._count.likes;
@@ -714,6 +768,10 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // creators get growth. Runs on every page request (not just offset 0)
     // together with the own-reel pin and the diversity pass below, so all
     // pages slice ONE consistent list.
+    // CONTACTS-FIRST (2026-12-02): TIER-AWARE — a fresh reel can only
+    // be promoted into a top-10 slot whose tier it matches, so a fresh
+    // foreign reel never jumps above a contact/city/state/country reel.
+    // If no fresh reel in that tier exists, the slot stays as-is.
     {
       const nowMs = Date.now();
       const isFresh = (s: typeof scored[number]) =>
@@ -721,21 +779,34 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       const freshInTop10 = scored.slice(0, 10).filter(isFresh).length;
       const need = Math.max(0, 3 - freshInTop10);
       if (need > 0) {
-        const picked: typeof scored = [];
-        const rest = scored.filter((x, i) => {
-          if (i >= 10 && isFresh(x) && picked.length < need) { picked.push(x); return false; }
-          return true;
-        });
         // Insert fresh reels at positions 2, 5, 8 (spread through the feed)
         const positions = [1, 4, 7];
-        picked.forEach((item, k) => rest.splice(positions[k] ?? 9, 0, item));
-        scored.length = 0;
-        scored.push(...rest);
+        const picked: typeof scored = [];
+        const pickedIds = new Set<string>();
+        for (let k = 0; k < need && k < positions.length; k++) {
+          const targetTier = scored[positions[k]]?.tier;
+          if (targetTier === undefined) break;
+          const found = scored.find((x, i) => i >= 10 && isFresh(x) && x.tier === targetTier && !pickedIds.has(x.reel.id));
+          if (found) {
+            picked.push(found);
+            pickedIds.add(found.reel.id);
+          }
+        }
+        if (picked.length > 0) {
+          const rest = scored.filter((x) => !pickedIds.has(x.reel.id));
+          picked.forEach((item, k) => rest.splice(positions[k] ?? 9, 0, item));
+          scored.length = 0;
+          scored.push(...rest);
+        }
       }
 
       // OWN NEW REEL FIRST (user-ordered 2026-10-17): when you upload a reel,
       // you see it at the very top the 1st time. After you've viewed it (reload),
       // normal ranking applies. Only for reels <1h old.
+      // CONTACTS-FIRST EXCEPTION (2026-12-02): the ONE global pin kept
+      // as-is — your own fresh reel still goes to #1, even above
+      // contacts' reels. Documented here so the feed is not claimed to
+      // be strictly contacts-first when your own new reel is pinned.
       const ownFreshUnviewed = scored.filter((x) => {
         const ageH = (nowMs - new Date(x.reel.createdAt).getTime()) / 3600000;
         return x.reel.userId === currentUserId && ageH < 1 && !viewedReelIds.includes(x.reel.id);
@@ -857,6 +928,11 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             const cat = (x.reel as any).category;
             if (cat && cat === lastCat && cat === secondLastCat) return false;
             if (strict && windowCreators.filter((c) => c === x.reel.userId).length >= 2) return false;
+            // CREATOR CAP (ChatGPT review, 2026-12-02): at most ONE reel
+            // per creator in the first 5 positions of a section, so a
+            // single creator cannot open the feed. Relaxed with the
+            // other strict rules when no remaining reel satisfies it.
+            if (strict && out.length < 5 && windowCreators.includes(x.reel.userId)) return false;
             return true;
           };
           let pickIdx = remaining.findIndex((x) => passes(x, true));
@@ -938,26 +1014,13 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     }
   }
 
-  // COUNTRY-FIRST (user-ordered 2026-11-10, For You only — Following stays
-  // chronological): within the unseen section, same-country reels come
-  // first, then foreign unseen reels, then seen reels last. This is a
-  // tier, not a filter, so small countries never get an empty feed, and
-  // it runs after the discovery/seen passes so repeat/exclude and
-  // new-reel slots are preserved.
-  if (!isFollowingFeed) {
-    const viewerCountry = normalizeCountry(currentUser?.country);
-    if (viewerCountry) {
-      const unseenPart = scored.filter((x) => !seenReelIds.has(x.reel.id));
-      const seenPart = scored.filter((x) => seenReelIds.has(x.reel.id));
-      const same = unseenPart.filter((x) => isSameCountry(viewerCountry, x.reel.user?.country));
-      if (same.length > 0 && same.length < unseenPart.length) {
-        const sameIds = new Set(same.map((x) => x.reel.id));
-        const foreign = unseenPart.filter((x) => !sameIds.has(x.reel.id));
-        scored.length = 0;
-        scored.push(...same, ...foreign, ...seenPart);
-      }
-    }
-  }
+  // NO TIER RE-SORT (ChatGPT review, 2026-12-02): the old code
+  // re-established the five-tier order within the unseen section here,
+  // which re-imposed the strict contacts-first gating this change
+  // removes for Reels. Deleted, not re-applied: the blended score with
+  // the +100 contact boost above is now the whole Reels order, so
+  // discovery reels keep the mixed positions the passes above gave
+  // them. Seen reels still stay last (the partitions above).
 
   // Apply pagination on ranked results.
   // REPEAT FIX: when the client passes the ids it already shows in this
@@ -990,7 +1053,13 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       let pickIdx = 0;
       if (diversifiedPageable.length > 0) {
         const lastAuthor = diversifiedPageable[diversifiedPageable.length - 1].reel.userId;
-        pickIdx = remainingPageable.findIndex((x) => x.reel.userId !== lastAuthor);
+        // CREATOR CAP (ChatGPT review, 2026-12-02): at most ONE reel per
+        // creator in the first 5 positions of the page, then no two from
+        // the same creator back-to-back. Each rule relaxes in turn so
+        // the pass can never stall or drop a reel.
+        const pickedAuthors = new Set(diversifiedPageable.map((x) => x.reel.userId));
+        pickIdx = remainingPageable.findIndex((x) => x.reel.userId !== lastAuthor && !(diversifiedPageable.length < 5 && pickedAuthors.has(x.reel.userId)));
+        if (pickIdx === -1) pickIdx = remainingPageable.findIndex((x) => x.reel.userId !== lastAuthor);
         if (pickIdx === -1) pickIdx = 0;
       }
       diversifiedPageable.push(remainingPageable[pickIdx]);
@@ -1065,7 +1134,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
               userId: { ...(currentUserId ? { not: currentUserId } : {}), ...(blockedIds.size ? { notIn: [...blockedIds] } : {}) },
             },
             include: {
-              user: { select: { id: true, city: true, country: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
+              user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
               _count: { select: { likes: true, comments: true } },
               likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
               favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
@@ -1081,7 +1150,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             .filter((r) => (!r.user?.isPrivate || followingSet.has(r.userId)) && (currentUserId || isReelVisibleToGuest(r)));
           if (ordered.length > 0) {
             boostedReelIds = new Set(ordered.map((r) => r.id));
-            const wrapped = ordered.map((reel) => ({ reel, score: 0 }));
+            const wrapped = ordered.map((reel) => ({ reel, score: 0, tier: tierOf(reel.userId, reel.user) }));
             // Insert the later slot first so the first slot keeps its
             // index. First page: indexes 0 and 2; later pages: 1 and 4.
             const firstIdx = pageIndex === 0 ? 0 : 1;

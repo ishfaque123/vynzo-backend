@@ -234,6 +234,8 @@ model User {
   commentReportsMade     CommentReport[]   @relation("CommentReportsMade")
 
   pushTokens             PushToken[]
+  contactsOwned          UserContact[]     @relation("UserContacts")
+  contactedBy            UserContact[]     @relation("ContactedByUsers")
 
   @@index([username])
   @@index([country])
@@ -434,6 +436,30 @@ model FriendRequest {
   @@index([receiverId, status])
   @@index([senderId, status])
   @@map("friend_requests")
+}
+
+// UserContact (owner order 2026-12-02, contacts-first feed): the
+// viewer's own phone contacts who are on Frianzo, persisted so the
+// feed can rank their posts/reels first. Populated by matchContacts
+// (suggestionService.ts) as an atomic replace on every contacts
+// upload, so it always mirrors the phone's current address book.
+// The in-memory contactMatchStore still serves Find Friends; this
+// table serves the feed. NEVER exposed through any public API — it
+// only ranks the owner's own feed, and the author never learns they
+// are in someone's contacts. Both FKs CASCADE on user delete.
+model UserContact {
+  id            String   @id @default(cuid())
+  ownerId       String   @map("owner_id")
+  contactUserId String   @map("contact_user_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  owner       User @relation("UserContacts", fields: [ownerId], references: [id], onDelete: Cascade)
+  contactUser User @relation("ContactedByUsers", fields: [contactUserId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerId, contactUserId])
+  @@index([contactUserId])
+  @@map("user_contacts")
 }
 
 model Notification {

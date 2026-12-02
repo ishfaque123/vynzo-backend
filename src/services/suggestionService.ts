@@ -242,6 +242,65 @@ export async function getFriendSuggestions(
   return { users: pageUsers.map(toSuggestionUser), pagination: pagination(safePage, total, safeLimit) };
 }
 
+// CONTACT PERSISTENCE MONITORING + SERIALIZATION (2026-12-02, ChatGPT
+// pre-push review):
+// (a) A failed user_contacts write is invisible to the user — Find
+// Friends still works from the in-memory store — but feed ranking
+// silently degrades (contacts stop ranking first). Count failures and
+// emit one structured log line per failure so an admin watching logs
+// can spot a broken persist. The line carries NO personal information:
+// no user id, no phone hash, no contact id — only the running failure
+// count and a coarse error class (Prisma code or error name).
+// (b) Two concurrent matchContacts calls for the same owner run
+// delete+insert transactions that can land out of order, leaving the
+// table with the OLDER address book. Each persist is chained after the
+// previous one for that owner, so replacements apply in call order.
+// Different owners have separate chains and are unaffected. The chain
+// never rejects (a failed persist is logged and the chain continues),
+// and its map entry is dropped once it settles so the map does not
+// grow forever.
+let contactPersistFailures = 0;
+export function getContactPersistFailures(): number {
+  return contactPersistFailures;
+}
+function contactPersistErrorLabel(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && code) return code;
+    const name = (err as { name?: unknown }).name;
+    if (typeof name === 'string' && name) return name;
+  }
+  return 'unknown';
+}
+function recordContactPersistFailure(err: unknown): void {
+  contactPersistFailures++;
+  console.error(JSON.stringify({ event: 'contacts_persist_failed', failures: contactPersistFailures, error: contactPersistErrorLabel(err) }));
+}
+const contactPersistChains = new Map<string, Promise<void>>();
+function persistContactsSerialized(ownerId: string, ids: string[]): Promise<void> {
+  const previous = contactPersistChains.get(ownerId) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(async () => {
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.userContact.deleteMany({ where: { ownerId } });
+        if (ids.length > 0) {
+          await tx.userContact.createMany({
+            data: ids.map((contactUserId) => ({ ownerId, contactUserId })),
+            skipDuplicates: true,
+          });
+        }
+      });
+    } catch (e) {
+      recordContactPersistFailure(e);
+    }
+  });
+  contactPersistChains.set(ownerId, run);
+  run.then(() => {
+    if (contactPersistChains.get(ownerId) === run) contactPersistChains.delete(ownerId);
+  });
+  return run;
+}
+
 // Match a set of HMAC-SHA256 hashes (computed client-side from normalized
 // phone numbers with the per-user salt) against active Frianzo users.
 // The raw numbers never reach the server, the hashes are never logged or
@@ -292,5 +351,17 @@ export async function matchContacts(userId: string, hashes: string[]) {
   // persisted or logged) so GET /api/suggestions/friends can put
   // contacts first without the client ever supplying user IDs.
   storeContactMatches(userId, matched.map((user) => user.id));
+  // CONTACTS-FIRST FEED (owner order 2026-12-02): persist the same
+  // matched IDs in user_contacts so the feed can rank this user's
+  // contacts first. Atomic replace in one transaction: delete the
+  // owner's old rows, then insert the new set — so the table always
+  // mirrors the phone's current address book, and a failed insert
+  // cannot leave the user with an empty list. A persist failure must
+  // NOT break Find Friends (the in-memory store above still works),
+  // so it is logged (structured, counted — see
+  // recordContactPersistFailure) and swallowed. Replacements for one
+  // owner are serialized (persistContactsSerialized) so two concurrent
+  // syncs cannot land out of order.
+  await persistContactsSerialized(userId, matched.map((user) => user.id));
   return { users: matched };
 }
