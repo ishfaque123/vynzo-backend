@@ -97,6 +97,11 @@ export async function listAdminBoostRequests(req: Request, res: Response, next: 
           contentType: true,
           purpose: true,
           planDays: true,
+          // Duration of a Coins Boost, in HOURS (owner Dec 5 00:11,
+          // "200 Coins 1 Hour"). NULL for paid Boosts. A Coins Boost
+          // is auto-approved, so it rarely appears here — but when it
+          // does, the admin page must show "1 hour", not "0 days".
+          planHours: true,
           amountPkr: true,
           dailyBudget: true,
           linkUrl: true,
@@ -167,7 +172,7 @@ export async function reviewAdminBoostRequest(req: Request, res: Response, next:
 
     const boost = await prisma.postBoost.findUnique({
       where: { id: requestId },
-      select: { id: true, userId: true, postId: true, reelId: true, planDays: true, status: true },
+      select: { id: true, userId: true, postId: true, reelId: true, planDays: true, planHours: true, status: true },
     });
     if (!boost) throw new ApiError(404, 'BOOST_REQUEST_NOT_FOUND', 'Boost request not found.');
     if (boost.status !== PostBoostStatus.pending) {
@@ -179,9 +184,18 @@ export async function reviewAdminBoostRequest(req: Request, res: Response, next:
       ? PostBoostStatus.approved
       : PostBoostStatus.rejected;
     // Approval starts the boost immediately and runs it for the plan's
-    // days; the feed only picks it up while now is inside [startsAt, endsAt).
+    // duration; the feed only picks it up while now is inside
+    // [startsAt, endsAt). A Coins Boost (planHours set) runs for its
+    // hours, not its days — planDays is 0 for a Coins Boost, so using
+    // it here would end the boost the instant it starts. (Coins
+    // Boosts are auto-approved and should never reach this path; this
+    // is a safety net, not the normal flow.)
     const startsAt = action === 'approve' ? now : null;
-    const endsAt = action === 'approve' ? new Date(now.getTime() + boost.planDays * 24 * 60 * 60 * 1000) : null;
+    const endsAt = action === 'approve'
+      ? (boost.planHours != null && boost.planHours > 0
+        ? new Date(now.getTime() + boost.planHours * 60 * 60 * 1000)
+        : new Date(now.getTime() + boost.planDays * 24 * 60 * 60 * 1000))
+      : null;
 
     const updated = await prisma.$transaction(async (tx) => {
       const result = await tx.postBoost.updateMany({
@@ -210,6 +224,7 @@ export async function reviewAdminBoostRequest(req: Request, res: Response, next:
           userId: true,
           purpose: true,
           planDays: true,
+          planHours: true,
           amountPkr: true,
           dailyBudget: true,
           linkUrl: true,

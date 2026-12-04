@@ -7,6 +7,7 @@ import {
   BOOST_BUTTON_TEXTS, BOOST_BUTTON_TEXT_MAX_LENGTH, BOOST_CONTENT_TYPES, BOOST_COUNTRY_CODE, BOOST_DAILY_BUDGET, BOOST_DURATIONS, BOOST_ESTIMATE_FACTORS, BOOST_FIRST_BOOST_TRIAL, BOOST_MAX_ACTIVE_BOOSTS, BOOST_PAYMENT_DETAILS, BOOST_PLANS, BOOST_PURPOSES, BOOST_REPEAT_AFTER_HOURS, BOOST_V2_FIRST_BOOST_TRIAL,
   type BoostContentType, type BoostPurpose,
 } from '../config/boost';
+import { STRIKE_BOOST_COINS_COST, STRIKE_BOOST_HOURS } from '../config/strike';
 
 // Boost service (posts AND reels). The request/review flow mirrors the
 // Blue Tick verification-request flow (userController
@@ -28,6 +29,9 @@ const boostSelect = {
   userId: true,
   purpose: true,
   planDays: true,
+  // Duration of a Coins Boost, in HOURS (owner Dec 5 00:11, "200
+  // Coins 1 Hour"). NULL for paid Boosts.
+  planHours: true,
   amountPkr: true,
   dailyBudget: true,
   linkUrl: true,
@@ -103,7 +107,96 @@ export async function getBoostConfigForUser(userId: string) {
     estimateFactors: BOOST_ESTIMATE_FACTORS,
     purposes: BOOST_PURPOSES,
     paymentMethods: BOOST_PAYMENT_DETAILS.methods,
+    // Coins Boost (Strike, owner order 2026-12-04): the client reads
+    // the cost/hours from here and never hardcodes them. The server
+    // re-derives them from src/config/strike.ts when the boost is
+    // created. DECIDED (owner Dec 5 00:11, "200 Coins 1 Hour"):
+    // 200 Coins = a 1-hour Boost.
+    coinsBoost: { cost: STRIKE_BOOST_COINS_COST, hours: STRIKE_BOOST_HOURS },
   };
+}
+
+// Shared by the paid flow (createBoostRequest) and the Coins flow
+// (createCoinsBoost): the target must exist and belong to the
+// requester, posts must be public originals, and — for the PAID flow
+// only — the user must be in the boost country. The Coins flow
+// passes { requireBoostCountry: false }: Coins Boosts are for ALL
+// countries (owner Dec 5 00:10 — the old paid PKR Boost was disabled,
+// Coins-only for all countries). Do NOT move the country check back
+// into the Coins flow; it would 403 BOOST_COUNTRY_NOT_ELIGIBLE for
+// every non-Pakistani user. Extracted verbatim from
+// createBoostRequest so both flows enforce the identical target rules.
+async function assertBoostTarget(
+  userId: string,
+  contentType: BoostContentType,
+  targetId: string,
+  opts: { requireBoostCountry?: boolean } = {},
+) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  if (opts.requireBoostCountry !== false && normalizeCountry(user.country) !== BOOST_COUNTRY_CODE) {
+    throw new ApiError(403, 'BOOST_COUNTRY_NOT_ELIGIBLE', 'Boosting is currently available in Pakistan only.');
+  }
+
+  // The target must exist and belong to the requester. Posts carry two
+  // extra rules from the original design (public only; boost the
+  // original, not a repost). Reels have no visibility/original concept,
+  // so ownership is the only target rule for them.
+  if (contentType === 'post') {
+    const post = await prisma.post.findUnique({
+      where: { id: targetId },
+      select: { id: true, userId: true, visibility: true, originalPostId: true },
+    });
+    if (!post) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
+    if (post.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You can only boost your own posts.');
+    if (post.visibility !== 'public') throw new ApiError(400, 'POST_NOT_PUBLIC', 'Only public posts can be boosted.');
+    if (post.originalPostId) {
+      throw new ApiError(400, 'REPOST_NOT_BOOSTABLE', 'Shared posts cannot be boosted. Boost the original post instead.');
+    }
+  } else {
+    const reel = await prisma.reel.findUnique({
+      where: { id: targetId },
+      select: { id: true, userId: true },
+    });
+    if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+    if (reel.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You can only boost your own reels.');
+  }
+}
+
+// Shared by the paid flow and the Coins flow: one pending or
+// currently-active boost per content item, and at most
+// BOOST_MAX_ACTIVE_BOOSTS live at once per user. "Live" is the same
+// computed-on-read test used everywhere else — stored status approved
+// and now inside [startsAt, endsAt). Pending requests do not count
+// toward the limit. A FINISHED boost (approved but past endsAt, or
+// rejected) never blocks re-boosting the same content.
+async function assertBoostSlotAvailable(userId: string, contentType: BoostContentType, targetId: string) {
+  const existing = await prisma.postBoost.findFirst({
+    where: {
+      ...(contentType === 'reel' ? { reelId: targetId } : { postId: targetId }),
+      OR: [
+        { status: PostBoostStatus.pending },
+        { status: PostBoostStatus.approved, endsAt: { gt: new Date() } },
+      ],
+    },
+    select: { id: true, status: true },
+  });
+  if (existing) {
+    throw new ApiError(409, 'BOOST_ALREADY_ACTIVE_OR_PENDING', 'This content already has a pending or active boost.');
+  }
+
+  const limitNow = new Date();
+  const activeBoostCount = await prisma.postBoost.count({
+    where: {
+      userId,
+      status: PostBoostStatus.approved,
+      startsAt: { lte: limitNow },
+      endsAt: { gt: limitNow },
+    },
+  });
+  if (activeBoostCount >= BOOST_MAX_ACTIVE_BOOSTS) {
+    throw new ApiError(409, 'BOOST_LIMIT_REACHED', `You already have ${BOOST_MAX_ACTIVE_BOOSTS} boosts running. Wait for one to finish before boosting more.`);
+  }
 }
 
 export async function createBoostRequest(
@@ -225,72 +318,8 @@ export async function createBoostRequest(
     throw new ApiError(400, 'TRANSACTION_ID_TOO_LONG', 'Transaction ID must be 100 characters or fewer.');
   }
 
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
-  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
-  if (normalizeCountry(user.country) !== BOOST_COUNTRY_CODE) {
-    throw new ApiError(403, 'BOOST_COUNTRY_NOT_ELIGIBLE', 'Boosting is currently available in Pakistan only.');
-  }
-
-  // The target must exist and belong to the requester. Posts carry two
-  // extra rules from the original design (public only; boost the
-  // original, not a repost). Reels have no visibility/original concept,
-  // so ownership is the only target rule for them.
-  if (contentType === 'post') {
-    const post = await prisma.post.findUnique({
-      where: { id: targetId },
-      select: { id: true, userId: true, visibility: true, originalPostId: true },
-    });
-    if (!post) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
-    if (post.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You can only boost your own posts.');
-    if (post.visibility !== 'public') throw new ApiError(400, 'POST_NOT_PUBLIC', 'Only public posts can be boosted.');
-    if (post.originalPostId) {
-      throw new ApiError(400, 'REPOST_NOT_BOOSTABLE', 'Shared posts cannot be boosted. Boost the original post instead.');
-    }
-  } else {
-    const reel = await prisma.reel.findUnique({
-      where: { id: targetId },
-      select: { id: true, userId: true },
-    });
-    if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
-    if (reel.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You can only boost your own reels.');
-  }
-
-  // One pending or currently-active boost per content item (same guard
-  // shape as the one-pending-verification-request rule).
-  const existing = await prisma.postBoost.findFirst({
-    where: {
-      ...(contentType === 'reel' ? { reelId: targetId } : { postId: targetId }),
-      OR: [
-        { status: PostBoostStatus.pending },
-        { status: PostBoostStatus.approved, endsAt: { gt: new Date() } },
-      ],
-    },
-    select: { id: true, status: true },
-  });
-  if (existing) {
-    throw new ApiError(409, 'BOOST_ALREADY_ACTIVE_OR_PENDING', 'This content already has a pending or active boost.');
-  }
-
-  // Active-boost limit (owner suggestion): at most
-  // BOOST_MAX_ACTIVE_BOOSTS boosts live at once per user. "Live" is
-  // the same computed-on-read test used everywhere else — stored
-  // status approved and now inside [startsAt, endsAt). Pending
-  // requests do not count. Note the per-content guard above only ever
-  // matches pending or live rows, so a FINISHED boost (approved but
-  // past endsAt, or rejected) never blocks re-boosting the same
-  // content — re-boost is just a new request here.
-  const limitNow = new Date();
-  const activeBoostCount = await prisma.postBoost.count({
-    where: {
-      userId,
-      status: PostBoostStatus.approved,
-      startsAt: { lte: limitNow },
-      endsAt: { gt: limitNow },
-    },
-  });
-  if (activeBoostCount >= BOOST_MAX_ACTIVE_BOOSTS) {
-    throw new ApiError(409, 'BOOST_LIMIT_REACHED', `You already have ${BOOST_MAX_ACTIVE_BOOSTS} boosts running. Wait for one to finish before boosting more.`);
-  }
+  await assertBoostTarget(userId, contentType, targetId);
+  await assertBoostSlotAvailable(userId, contentType, targetId);
 
   // Amount is ALWAYS derived here, never taken from the client: the
   // plan's price (legacy) or dailyBudget × days (v2), except a
@@ -326,6 +355,118 @@ export async function createBoostRequest(
     select: boostSelect,
   });
   return toBoostDTO(boost);
+}
+
+// Coins Boost (Strike, owner order 2026-12-04): the user spends Coins
+// earned from daily Strike claims instead of paying rupees. The boost
+// is created APPROVED and starts immediately — no admin queue, no
+// payment screenshot, no transaction id; the Coins are the payment.
+// Cost and duration come ONLY from src/config/strike.ts
+// (STRIKE_BOOST_COINS_COST / STRIKE_BOOST_HOURS — DECIDED, owner
+// Dec 5 00:11, "200 Coins 1 Hour": 200 Coins = a 1-HOUR Boost).
+// The same target rules (minus the Pakistan-only rule — Coins Boosts
+// are for ALL countries), the same per-content guard and the same
+// 3-active-boost limit as the paid flow apply (assertBoostTarget /
+// assertBoostSlotAvailable above), so a Coins Boost is
+// indistinguishable from a paid one once it is live: the feeds pick it
+// up through the same getActiveBoostPostIds / getActiveBoostPostInfo
+// reads, and its results show in getMyBoosts.
+//
+// Only Followers Gain and Views Gain are offered for Coins: a Clicks
+// boost needs a link + button, and the Coins flow is deliberately
+// link-free (the Boost page switches a Clicks goal to Views Gain when
+// Coins is chosen). The Coins deduction is a conditional update
+// (coinBalance >= cost), so the balance can never go negative even if
+// two Coins Boosts are submitted at the same instant — the loser gets
+// 402 INSUFFICIENT_COINS. The deduction, the boost row and the ledger
+// row are one transaction: either all three happen or none do.
+//
+// NOTE: a Coins Boost is an approved PostBoost row, so it counts for
+// hasEverHadApprovedBoost — a user who boosted with Coins no longer
+// gets the Rs 79 first-boost trial on a later PAID boost (they have
+// already tried boosting once).
+export async function createCoinsBoost(
+  userId: string,
+  input: { contentType?: unknown; postId?: unknown; reelId?: unknown; purpose?: unknown },
+) {
+  const contentType = (typeof input.contentType === 'string' ? input.contentType : 'post') as BoostContentType;
+  if (!BOOST_CONTENT_TYPES.includes(contentType)) {
+    throw new ApiError(400, 'INVALID_CONTENT_TYPE', 'Choose a valid content type to boost.');
+  }
+  const targetId = contentType === 'reel'
+    ? (typeof input.reelId === 'string' ? input.reelId : '')
+    : (typeof input.postId === 'string' ? input.postId : '');
+  if (!targetId) {
+    throw new ApiError(400, 'TARGET_ID_REQUIRED', contentType === 'reel' ? 'Choose a reel to boost.' : 'Choose a post to boost.');
+  }
+
+  const purposeId = typeof input.purpose === 'string' ? input.purpose : 'views_gain';
+  if (purposeId !== 'followers_gain' && purposeId !== 'views_gain') {
+    throw new ApiError(400, 'INVALID_BOOST_PURPOSE', 'A Coins Boost is for Followers Gain or Views Gain — it does not carry a link.');
+  }
+  const purpose = BOOST_PURPOSES.find((p) => p.id === purposeId)!;
+
+  // Coins Boosts are for ALL countries (owner Dec 5 00:10) — the
+  // Pakistan-only check is skipped for this flow (see
+  // assertBoostTarget's requireBoostCountry option).
+  await assertBoostTarget(userId, contentType, targetId, { requireBoostCountry: false });
+  await assertBoostSlotAvailable(userId, contentType, targetId);
+
+  const cost = STRIKE_BOOST_COINS_COST;
+  const hours = STRIKE_BOOST_HOURS;
+  const now = new Date();
+  const endsAt = new Date(now.getTime() + hours * 60 * 60 * 1000);
+
+  const result = await prisma.$transaction(async (tx) => {
+    // Conditional deduction: only succeeds when the balance still
+    // covers the cost at this instant.
+    const deducted = await tx.user.updateMany({
+      where: { id: userId, coinBalance: { gte: cost } },
+      data: { coinBalance: { decrement: cost } },
+    });
+    if (deducted.count !== 1) {
+      throw new ApiError(402, 'INSUFFICIENT_COINS', `You need ${cost} Coins for a 1-hour Boost. Claim your daily Strike to earn more.`);
+    }
+
+    const boost = await tx.postBoost.create({
+      data: {
+        contentType,
+        postId: contentType === 'post' ? targetId : null,
+        reelId: contentType === 'reel' ? targetId : null,
+        userId,
+        purpose: purpose.id as BoostPurpose,
+        // planDays 0 + planHours 1: a Coins Boost is a 1-HOUR Boost
+        // (owner Dec 5 00:11, "200 Coins 1 Hour"). There is NO day
+        // option for a Coins Boost.
+        planDays: 0,
+        planHours: hours,
+        amountPkr: 0,
+        dailyBudget: null,
+        linkUrl: null,
+        buttonText: null,
+        clickCap: null,
+        paymentMethod: 'coins',
+        transactionId: null,
+        screenshotUrl: null,
+        // Auto-approved: no admin review, so reviewedBy/reviewedAt
+        // stay null (unlike a paid boost, nobody reviewed this one —
+        // the Coins are the payment and the boost starts at once).
+        status: PostBoostStatus.approved,
+        startsAt: now,
+        endsAt,
+      },
+      select: boostSelect,
+    });
+
+    await tx.coinTransaction.create({
+      data: { userId, amount: -cost, type: 'boost_spend', refId: boost.id },
+    });
+
+    const balance = await tx.user.findUnique({ where: { id: userId }, select: { coinBalance: true } });
+    return { boost, coinBalance: balance?.coinBalance ?? 0 };
+  });
+
+  return { ...toBoostDTO(result.boost), coinBalance: result.coinBalance };
 }
 
 // Real results for one of the owner's boosts, counted over the boost's

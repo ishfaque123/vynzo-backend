@@ -162,6 +162,19 @@ model User {
   showOnlineStatus       Boolean           @default(true) @map("show_online_status")
   isPrivate              Boolean           @default(false) @map("is_private")
   walletBalance          Float             @default(0) @map("wallet_balance")
+  // Strike Coins (owner order 2026-12-04): Coins are NOT money — they
+  // never touch walletBalance (dollars). coinBalance is earned only by
+  // daily Strike claims and spent only on Coins Boosts; the
+  // coin_transactions ledger below is the audit trail.
+  coinBalance            Int               @default(0) @map("coin_balance")
+  strikeStreak           Int               @default(0) @map("strike_streak")
+  // Calendar day of the last Strike claim, 'YYYY-MM-DD' in
+  // Asia/Karachi (see src/config/strike.ts). A plain date string, not
+  // a timestamp, so the "one claim per day" boundary is exact.
+  strikeLastClaimDay     String?           @db.VarChar(10) @map("strike_last_claim_day")
+  strikeBestStreak       Int               @default(0) @map("strike_best_streak")
+  strikeTotalClaims      Int               @default(0) @map("strike_total_claims")
+  coinTransactions       CoinTransaction[]
   monetizationForced   Boolean           @default(false) @map("monetization_forced")
   videoGenForced       Boolean           @default(false) @map("video_gen_forced")
   usernameChangedAt      DateTime?         @map("username_changed_at")
@@ -1080,13 +1093,21 @@ model PostBoost {
   userId        String               @map("user_id")
   purpose       String               @db.VarChar(30)
   planDays      Int                  @map("plan_days")
+  // Duration of a Coins Boost, in HOURS. DECIDED (owner Dec 5 00:11,
+  // "200 Coins 1 Hour"): 200 Coins = a 1-HOUR Boost (planHours = 1,
+  // planDays = 0 — there is NO day option for a Coins Boost). NULL
+  // for paid Boosts and for Coins Boosts created before Dec 5 00:18.
+  planHours     Int?                 @map("plan_hours")
   amountPkr     Int                  @map("amount_pkr")
   dailyBudget   Int?                 @map("daily_budget")
   linkUrl       String?              @db.VarChar(500) @map("link_url")
   buttonText    String?              @db.VarChar(30) @map("button_text")
   paymentMethod String               @db.VarChar(20) @map("payment_method")
   transactionId String?              @db.VarChar(100) @map("transaction_id")
-  screenshotUrl String               @map("screenshot_url")
+  // Nullable (was required): a Coins Boost has no payment screenshot —
+  // the Coins are the payment. Paid (EasyPaisa/JazzCash) boosts always
+  // send one; the paid flow still enforces it server-side.
+  screenshotUrl String?              @map("screenshot_url")
   status        PostBoostStatus      @default(pending)
   adminNote     String?              @db.VarChar(1000) @map("admin_note")
   reviewedBy    String?              @map("reviewed_by")
@@ -1158,6 +1179,26 @@ model PostBoostView {
   @@index([boostId, viewedAt])
   @@index([postId])
   @@map("post_boost_views")
+}
+
+// One Coins movement for one user. The audit trail for coinBalance:
+// every claim adds a positive row, every Coins Boost adds a negative
+// row. The balance column is the fast read; this ledger is the proof
+// (and lets support answer "where did my Coins go?" without guessing).
+// amount is signed: +earned, -spent. type is 'claim' or 'boost_spend';
+// refId carries the PostBoost id for a spend, null for a claim.
+model CoinTransaction {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  amount    Int
+  type      String   @db.VarChar(20)
+  refId     String?  @map("ref_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("coin_transactions")
 }
 
 // One row per PayFast hosted-checkout attempt (today: Blue Tick
