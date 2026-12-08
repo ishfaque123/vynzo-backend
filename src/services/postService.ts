@@ -211,7 +211,7 @@ export async function sharePost(userId: string, originalPostId: string, content:
   return toPostDTO(post, userId);
 }
 
-const WEIGHTS = { like: 3, comment: 5, share: 4, countryMatch: 40, cityMatch: 70, stateMatch: 55, followingBonus: 50, affinityPerPastLike: 15, affinityPerComment: 12, affinityPerWatchSec: 0.5, affinityCap: 100, recencyBase: 400, verifiedBonus: 60 };
+const WEIGHTS = { like: 3, comment: 5, share: 4, contactMatch: 30, countryMatch: 5, cityMatch: 15, stateMatch: 10, followingBonus: 50, affinityPerPastLike: 15, affinityPerComment: 12, affinityPerWatchSec: 0.5, affinityCap: 100, recencyBase: 400, verifiedBonus: 60 };
 
 /**
  * Adaptive home-feed content mix: how much of the mixed feed should be reels
@@ -293,7 +293,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // the window, so the hide-seen guard switched off and seen posts
   // flooded back on every refresh.
   // COUNTRY-FIRST (2026-11-10): +300 so small countries have enough local
-  // posts in the window to fill the country-first tier below.
+  // posts in the window to fill the local section below.
   const poolSize = safeOffset + safeLimit + 300;
 
   const followingIds = currentUserId
@@ -428,7 +428,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // unseen post (so hasMore below stays truthful), or the eligible corpus
   // is truly exhausted, or the safety cap is hit. The merged candidates
   // then flow through the unchanged ranking pipeline below (scoring,
-  // SEEN RULE 2, country tier, order passes, diversity), so page order
+  // SEEN RULE 2, soft boosts, order passes, diversity), so page order
   // and the "never empty" guarantee are preserved. Normal users are
   // unaffected: the loop never runs when the first window already covers
   // the page plus one more unseen post. Cost is one extra query per
@@ -480,7 +480,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // TOGETHER, so a window full of same-country strangers can mask a
   // contact shortfall — the deep scan never runs and older contact
   // posts outside the window never enter the candidate list, even
-  // though contacts must rank first. So contacts are topped up
+  // though contacts get a +30 boost. So contacts are topped up
   // SEPARATELY, with a direct query: fetch this viewer's contacts'
   // posts from the last 30 days (userId IN contactIds), newest first.
   // A direct author query includes contacts even when they live abroad
@@ -551,13 +551,13 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // hit. The merged candidates flow through the unchanged pipeline
   // below: scoring is untouched (followed authors keep their bonuses
   // and stay on top), SEEN RULE 2 still removes seen posts, and the
-  // tier sort then orders the whole ranked list contacts → city →
-  // state → country → foreign, so foreign posts only fill a page once
-  // the higher-tier unseen pool cannot. Viewers with no known country
-  // skip this block entirely -- behaviour for them is exactly as
-  // before. Cost: zero extra queries when the window already holds
-  // enough unseen same-country posts (the normal case); otherwise one
-  // 500-row query per scan round, capped.
+  // soft boosts then add only +30/+15/+10/+5, so foreign posts can
+  // still outrank local ones on score when they are fresher or
+  // stronger. Viewers with no known country skip this block entirely
+  // -- behaviour for them is exactly as before. Cost: zero extra
+  // queries when the window already holds enough unseen same-country
+  // posts (the normal case); otherwise one 500-row query per scan
+  // round, capped.
   // CONTACTS-FIRST (2026-12-02, fixed 2026-12-02 pre-push review):
   // contacts are now topped up by the DIRECT query above, so this pool
   // counts same-country ONLY (countSameCountryUnseen) — a contact
@@ -615,9 +615,18 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     // FIX 1 (2026-10-15): engagement time-decay — value halves every ~24h so old viral
     // posts sink and fresh posts can surface instead of being buried forever.
     const engagementScore = rawEngagement / (1 + hoursOld / 24);
-    // Location: city match stronger than country; state sits between.
+    // SOFT BOOSTS (owner order 2026-12-08): contacts +30, city +15,
+    // state +10, country +5 — small on purpose, so a contact post gets
+    // a slight edge over an equally good normal post, but a strong
+    // normal post (fresh, viral, high affinity) still outranks it.
+    // This REPLACES the 2026-12-02 hard tiers (contacts > city >
+    // state > country > foreign as the primary sort key): the tier
+    // wall is gone and the list is ordered by score alone. A contact
+    // in another country still counts as a contact — the contact
+    // relationship overrides geography, as it did in Tier 0.
     // A city match only counts when the country also matches, so two
     // same-named cities in different countries never match each other.
+    const isContact = contactIds.has(post.userId);
     let locationBoost = 0;
     const authorCity = (post.user as any).city as string | null | undefined;
     const authorProvince = (post.user as any).province as string | null | undefined;
@@ -625,7 +634,9 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     const sameCountry = currentUserCountry && authorCountry && isSameCountry(currentUserCountry, authorCountry);
     const sameCity = sameCountry && currentUserCity && authorCity && currentUserCity.trim().toLowerCase() === authorCity.trim().toLowerCase();
     const sameState = sameCountry && currentUserProvince && authorProvince && currentUserProvince.trim().toLowerCase() === authorProvince.trim().toLowerCase();
-    if (sameCity) {
+    if (isContact) {
+      locationBoost = WEIGHTS.contactMatch;
+    } else if (sameCity) {
       locationBoost = WEIGHTS.cityMatch;
     } else if (sameState) {
       locationBoost = WEIGHTS.stateMatch;
@@ -658,26 +669,15 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     // STABLE ORDER (user-ordered 2026-11-10): no jitter. The old ±4%
     // random factor re-shuffled page 1 on every refresh, so the same
     // posts in the same state sorted differently each load.
-    // CONTACTS-FIRST TIERS (owner order 2026-12-02): the feed order is
-    // Tier 0 contacts, Tier 1 same city, Tier 2 same state/province,
-    // Tier 3 same country, Tier 4 foreign/unknown. A contact in another
-    // country is still Tier 0 — the contact relationship overrides
-    // geography. Missing location data is never a match (Tier 4).
-    // Affinity/engagement/following live in the score and order posts
-    // WITHIN a tier; they can never lift a post across a tier.
-    const tier = contactIds.has(post.userId)
-      ? 0
-      : sameCity
-        ? 1
-        : sameState
-          ? 2
-          : sameCountry
-            ? 3
-            : 4;
-    return { post, hoursOld, score: baseScore * seenFactor, tier };
+    // SOFT BOOSTS replaced the hard tiers (owner order 2026-12-08):
+    // there is no tier field any more — the list is ordered by score
+    // alone, and contacts/city/state/country only add the small
+    // boosts above. Affinity, engagement and following can now lift a
+    // post above a contact post, which the tier wall never allowed.
+    return { post, hoursOld, score: baseScore * seenFactor };
   });
 
-  scored.sort((a, b) => (a.tier - b.tier) || (b.score - a.score));
+  scored.sort((a, b) => b.score - a.score);
 
   // SEEN RULE 2 (user-ordered 2026-11-10): seen posts NEVER come back —
   // not on refresh, not on scroll. Remove every seen post from the ranked
@@ -698,45 +698,32 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     }
   }
 
-  // COUNTRY-FIRST is SUPERSEDED by the five-tier sort above
-  // (2026-12-02, contacts-first feed): the tier sort already orders
-  // contacts → city → state → country → foreign, so this separate
-  // country partition is redundant. Removed, not re-applied.
+  // COUNTRY-FIRST was SUPERSEDED by the five-tier sort (2026-12-02,
+  // contacts-first feed) and the tiers were then removed by the
+  // soft-boost change (2026-12-08): the list is ordered by score
+  // alone now, so this separate country partition stays removed,
+  // not re-applied.
 
   // FIX 4 (2026-10-15): exploration slot — guarantee at least 2 fresh (<3h) posts in the
   // top 5 on the first page, so brand-new posts always get a chance to be discovered.
-  // CONTACTS-FIRST (2026-12-02): the guarantee is TIER-AWARE — a fresh
-  // post can only be promoted into a top-5 slot whose tier it matches,
-  // so a fresh foreign post can never jump above a contact/city/state/
-  // country post. If no fresh post in that tier exists, the slot stays
-  // as-is (contacts-first takes precedence over the fresh guarantee).
+  // SOFT BOOSTS (2026-12-08): the guarantee is tier-free again — any
+  // fresh post can fill slots 1 and 3, whatever its author. The hard
+  // tiers (2026-12-02) are gone; score order is the only order.
   const freshInTop5 = scored.slice(0, 5).filter((x) => x.hoursOld < 3).length;
   const need = Math.max(0, 2 - freshInTop5);
   if (need > 0) {
-    // TIER-AWARE SLOT FIX (2026-12-02, ChatGPT pre-push re-review): the
-    // old code read the slot tiers ONCE from the original list
-    // ([scored[1].tier, scored[3].tier]) and then inserted both picks
-    // at fixed indexes 1 and 3. But the first insertion shifts the
-    // list, so the tier at index 3 changes (it becomes the original
-    // index-2 tier) — a pick matching the STALE slot-3 tier could then
-    // land above a post of a lower tier (e.g. tiers [0,0,0,1,1] became
-    // [0,0,0,1,0] after inserting a Tier 1 pick at index 3). Each
-    // promotion is now done one at a time: the slot's tier is
-    // re-derived from the CURRENT list before picking, and the pick is
-    // inserted at that slot, so the list stays tier-sorted after every
-    // step. Candidates are drawn only from the ORIGINAL beyond-top-5
-    // pool (fixed ID set): after the first insertion the original
-    // index-4 post sits at index 5, and a plain `i >= 5` search would
-    // wrongly treat it as an outside candidate and move it without
-    // adding a new fresh post to the top 5.
+    // Candidates are drawn only from the ORIGINAL beyond-top-5 pool
+    // (fixed ID set): after the first insertion the original index-4
+    // post sits at index 5, and a plain `i >= 5` search would wrongly
+    // treat it as an outside candidate and move it without adding a
+    // new fresh post to the top 5.
     const slots = [1, 3];
     const beyondTop5 = new Set(scored.slice(5).map((x) => x.post.id));
     const pickedIds = new Set<string>();
     for (let s = 0; s < need && s < slots.length; s++) {
       const slot = slots[s];
-      const targetTier = scored[slot]?.tier;
-      if (targetTier === undefined) break;
-      const idx = scored.findIndex((x) => beyondTop5.has(x.post.id) && x.hoursOld < 3 && x.tier === targetTier && !pickedIds.has(x.post.id));
+      if (scored[slot] === undefined) break;
+      const idx = scored.findIndex((x) => beyondTop5.has(x.post.id) && x.hoursOld < 3 && !pickedIds.has(x.post.id));
       if (idx === -1) continue;
       const [item] = scored.splice(idx, 1);
       scored.splice(slot, 0, item);
@@ -752,20 +739,18 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // slot never changes between reloads. Only the single newest unseen
   // post <3h old is pinned; once seen it leaves page 1 entirely (SEEN
   // RULE above) and the next newest unseen post takes #1.
-  // CONTACTS-FIRST (2026-12-02): the pin is TIER-AWARE — the newest
-  // unseen post is pinned at the top of its OWN tier, not globally, so
-  // a newest foreign post never jumps above contacts/city/state/country
-  // posts. A newest contact post still lands at #1.
+  // SOFT BOOSTS (2026-12-08): the pin is global again — the newest
+  // unseen post goes to #1, whatever its author. (The hard tiers made
+  // it tier-aware in 2026-12-02; the tiers are gone now.)
   if (currentUserId) {
     const newestUnseen = scored
       .filter((x) => x.hoursOld < 3 && !seenPostIds.has(x.post.id))
       .sort((a, b) => a.hoursOld - b.hoursOld)[0];
     if (newestUnseen) {
       const idx = scored.indexOf(newestUnseen);
-      const tierTop = scored.findIndex((x) => x.tier === newestUnseen.tier);
-      if (idx > tierTop) {
+      if (idx > 0) {
         scored.splice(idx, 1);
-        scored.splice(tierTop, 0, newestUnseen);
+        scored.unshift(newestUnseen);
       }
     }
   }
@@ -773,12 +758,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // OWN NEW POST FIRST (user-ordered 2026-10-17): when you create a post,
   // you see it at the very top the 1st time. After you've seen it (reload),
   // normal ranking applies. Only for posts <1h old.
-  // CONTACTS-FIRST EXCEPTION (2026-12-02): this is the ONE global pin
-  // kept as-is — your own fresh post still goes to #1, even above
-  // contacts' posts. Your own post is not a contact's post competing
-  // for the top slot; it is the post you just made, and you expect to
-  // see it. Documented here so the feed is not claimed to be strictly
-  // contacts-first when your own new post is pinned.
+  // SOFT BOOSTS (2026-12-08): this pin is unchanged — your own fresh post
+  // still goes to #1, even above contacts' posts. (It was the ONE global
+  // pin kept as-is under the hard tiers in 2026-12-02; the tiers are gone
+  // now but the pin stays.)
   if (currentUserId) {
     const ownFreshUnseen = scored.filter((x) => {
       return x.post.userId === currentUserId && x.hoursOld < 1 && !seenPostIds.has(x.post.id);
@@ -802,31 +785,27 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // followed posts are pulled (the list is already unseen-only after
   // SEEN RULE 2 above), newest first. Same splice pattern as the fresh
   // guarantee: positions 1 and 3.
-  // CONTACTS-FIRST (2026-12-02): TIER-AWARE, same rule as the fresh
-  // guarantee — a followed post can only be promoted into a top-5 slot
-  // whose tier it matches, so a followed foreign post never jumps above
-  // a contact/city/state/country post.
+  // SOFT BOOSTS (2026-12-08): tier-free again — any followed post can
+  // fill slots 1 and 3, whatever its author. (The hard tiers made this
+  // tier-aware in 2026-12-02; the tiers are gone now.)
   if (currentUserId) {
     const followedInTop5 = scored.slice(0, 5).filter((x) => followingIds.has(x.post.userId)).length;
     const need = Math.max(0, 2 - followedInTop5);
     if (need > 0) {
-      // Same tier-aware slot fix as the fresh guarantee above: the slot
-      // tier is re-derived from the CURRENT list before each promotion,
-      // and candidates come only from the original beyond-top-5 pool
+      // Candidates come only from the original beyond-top-5 pool
       // (fixed ID set), so a promotion can never land in a slot now
-      // held by a different tier.
+      // held by a different post.
       const slots = [1, 3];
       const beyondTop5 = new Set(scored.slice(5).map((x) => x.post.id));
       const pickedIds = new Set<string>();
       for (let s = 0; s < need && s < slots.length; s++) {
         const slot = slots[s];
-        const targetTier = scored[slot]?.tier;
-        if (targetTier === undefined) break;
+        if (scored[slot] === undefined) break;
         // Newest first among the matching candidates (same as before).
         let bestIdx = -1;
         let bestHours = Infinity;
         scored.forEach((x, i) => {
-          if (!beyondTop5.has(x.post.id) || !followingIds.has(x.post.userId) || x.tier !== targetTier || pickedIds.has(x.post.id)) return;
+          if (!beyondTop5.has(x.post.id) || !followingIds.has(x.post.userId) || pickedIds.has(x.post.id)) return;
           if (x.hoursOld < bestHours) { bestHours = x.hoursOld; bestIdx = i; }
         });
         if (bestIdx === -1) continue;
@@ -838,44 +817,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   }
 
 
-  // TIER 0 DIVERSITY (ChatGPT review, 2026-12-02): one contact posting
-  // constantly must not dominate the top of the Home feed. Inside Tier 0
-  // only — this pass reorders Tier 0 posts among themselves, placing each
-  // back into the exact slots Tier 0 already occupied, so it can never
-  // promote a lower-tier post above a higher-tier one, and the global
-  // own-new-post pin above it is untouched:
-  // (a) at most ONE post per author in the first 5 Tier 0 positions;
-  // (b) no two consecutive posts from the same author anywhere in Tier 0;
-  // (c) recency scoring inside Tier 0 — the effective score adds a
-  // recency term on top of the base score, so an older contact post
-  // ranks below a newer one unless its engagement/affinity edge is
-  // large enough to outweigh the recency gap.
-  {
-    const tier0Positions: number[] = [];
-    const tier0Items: typeof scored = [];
-    scored.forEach((x, i) => { if (x.tier === 0) { tier0Positions.push(i); tier0Items.push(x); } });
-    if (tier0Items.length > 1) {
-      const effectiveScore = (x: (typeof scored)[number]) => x.score + 200 / (x.hoursOld + 2);
-      const ordered = [...tier0Items].sort((a, b) => effectiveScore(b) - effectiveScore(a));
-      const diversifiedTier0: typeof scored = [];
-      const remainingTier0 = [...ordered];
-      while (remainingTier0.length > 0) {
-        const lastAuthor = diversifiedTier0.length > 0 ? diversifiedTier0[diversifiedTier0.length - 1].post.userId : null;
-        const inFirstFive = diversifiedTier0.length < 5;
-        const passes = (x: (typeof scored)[number], enforceFirstFiveCap: boolean) => {
-          if (x.post.userId === lastAuthor) return false;
-          if (enforceFirstFiveCap && inFirstFive && diversifiedTier0.some((y) => y.post.userId === x.post.userId)) return false;
-          return true;
-        };
-        let pickIdx = remainingTier0.findIndex((x) => passes(x, true));
-        if (pickIdx === -1) pickIdx = remainingTier0.findIndex((x) => passes(x, false));
-        if (pickIdx === -1) pickIdx = 0;
-        diversifiedTier0.push(remainingTier0[pickIdx]);
-        remainingTier0.splice(pickIdx, 1);
-      }
-      tier0Positions.forEach((pos, k) => { scored[pos] = diversifiedTier0[k]; });
-    }
-  }
+  // (Tier 0 diversity pass REMOVED by the soft-boost change,
+  // 2026-12-08: with the tiers gone there is no Tier 0 to diversify.
+  // Its job — contacts not crowding the top — is now the TOP-5
+  // CONTACT CAP pass below, which runs last.)
 
   // ANTI-BOREDOM DIVERSITY (user-ordered 2026-10-17, extended to every
   // page 2026-11-10): never show 2 posts from the same author
@@ -884,21 +829,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // bunched one author's posts together. Moved out unchanged — on page 1
   // it still runs last, after the fresh / newest / own / following
   // passes, so page-1 ordering is identical.
-  // TIER-AWARE (2026-12-02, ChatGPT pre-push review): the old pass
-  // reordered the WHOLE list by author, so it could lift a lower-tier
-  // post above a higher-tier one and break the five-tier guarantee
-  // (e.g. a Tier 1 post jumping above a second Tier 0 post). Now it
-  // reorders WITHIN each tier segment only — the list is already sorted
-  // by tier, so each tier occupies a contiguous run, and the pass
-  // diversifies each run separately, then concatenates the runs in tier
-  // order. The tier sequence is therefore unchanged. The one exception
-  // is the global own-new-post pin at position 1: it is held aside
-  // first and restored at the front afterwards, so the pass cannot move
-  // it back into its own tier. The Tier 0 diversity pass above already
-  // diversified Tier 0 (max 1 author in the first 5, no consecutive
-  // same author), and this pass is a no-op on an already-diversified
-  // run (it always picks the first remaining post, whose author
-  // already differs), so the Tier 0 guarantees survive it.
+  // SOFT BOOSTS (2026-12-08): whole-list again — the tier-segment
+  // version (2026-12-02) is gone with the tiers. The one exception is
+  // the global own-new-post pin at position 0: it is held aside first
+  // and restored at the front afterwards, so the pass cannot move it.
   let ownPin: (typeof scored)[number] | null = null;
   if (currentUserId && scored.length > 0) {
     const first = scored[0];
@@ -909,30 +843,54 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   }
   {
     const diversified: typeof scored = [];
-    let i = 0;
-    while (i < scored.length) {
-      let j = i + 1;
-      while (j < scored.length && scored[j].tier === scored[i].tier) j++;
-      const segment = scored.slice(i, j);
-      const remaining = [...segment];
-      const divSeg: typeof scored = [];
-      while (remaining.length > 0) {
-        let pickIdx = 0;
-        if (divSeg.length > 0) {
-          const lastAuthor = divSeg[divSeg.length - 1].post.userId;
-          pickIdx = remaining.findIndex((x) => x.post.userId !== lastAuthor);
-          if (pickIdx === -1) pickIdx = 0;
-        }
-        divSeg.push(remaining[pickIdx]);
-        remaining.splice(pickIdx, 1);
+    const remaining = [...scored];
+    while (remaining.length > 0) {
+      let pickIdx = 0;
+      if (diversified.length > 0) {
+        const lastAuthor = diversified[diversified.length - 1].post.userId;
+        pickIdx = remaining.findIndex((x) => x.post.userId !== lastAuthor);
+        if (pickIdx === -1) pickIdx = 0;
       }
-      diversified.push(...divSeg);
-      i = j;
+      diversified.push(remaining[pickIdx]);
+      remaining.splice(pickIdx, 1);
     }
     scored.length = 0;
     scored.push(...diversified);
   }
   if (ownPin) scored.unshift(ownPin);
+
+  // TOP-5 CONTACT CAP (owner order 2026-12-08): at most 2 contact posts
+  // in the top 5, so the feed stays mixed — contacts get a small boost
+  // (+30) but cannot crowd out normal posts. Runs LAST, after every
+  // other order pass, so no later pass can break the cap. If the top 5
+  // holds more than 2 contact posts, the lowest contact post in the top
+  // 5 swaps places with the highest non-contact post below it, until
+  // the cap holds or no non-contact post is left to swap with. The
+  // viewer's own posts never count toward the cap (they are not contact
+  // posts in spirit, and the own-new-post pin above must not be
+  // demoted). List length is unchanged — positions only swap.
+  if (currentUserId && scored.length > 5) {
+    const isContactPost = (x: (typeof scored)[number]) =>
+      x.post.userId !== currentUserId && contactIds.has(x.post.userId);
+    let contactCount = scored.slice(0, 5).filter(isContactPost).length;
+    while (contactCount > 2) {
+      // Lowest contact post inside the top 5 (last one in score order).
+      let contactIdx = -1;
+      for (let i = 4; i >= 0; i--) {
+        if (isContactPost(scored[i])) { contactIdx = i; break; }
+      }
+      // Highest non-contact post below the top 5.
+      let swapIdx = -1;
+      for (let i = 5; i < scored.length; i++) {
+        if (!isContactPost(scored[i])) { swapIdx = i; break; }
+      }
+      if (contactIdx === -1 || swapIdx === -1) break;
+      const tmp = scored[contactIdx];
+      scored[contactIdx] = scored[swapIdx];
+      scored[swapIdx] = tmp;
+      contactCount--;
+    }
+  }
 
   const pagePosts = scored.slice(safeOffset, safeOffset + safeLimit).map((s) => s.post);
 
