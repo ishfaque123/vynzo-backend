@@ -727,6 +727,10 @@ export async function runViewerReelCycle() {
             if (n >= chunk) break;
             try {
               await prisma.reelLike.create({ data: { reelId: reel.id, userId: v.userId! } });
+              // A like implies a view: the liker saw the reel, so record
+              // their view row too. Like and view targets are independent,
+              // so without this likes can run ahead of views for a reel.
+              try { await prisma.reelView.create({ data: { reelId: reel.id, viewerId: v.userId! } }); } catch { /* already viewed */ }
               n++; likeBudget--;
               if (n === 1 && Math.random() < 0.15) await viewerCommentIfReal(v, 'reel', reel.id, reel.userId);
             } catch { /* already liked */ }

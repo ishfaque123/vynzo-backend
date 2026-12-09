@@ -1326,6 +1326,10 @@ export async function getReelById(reelId: string, currentUserId: string | null) 
   }
   const friendStatus = isMine ? 'self' : currentUserId ? await getFriendStatus(currentUserId, reel.userId) : 'none';
   const shareCount = (await getShareEventCounts('reel', [reel.id])).get(reel.id) ?? 0;
+  // View count, same COUNT(*) from reel_views the feed serializer uses —
+  // without it a deep-linked reel renders "0 Views" until a view POST
+  // returns the count (guests never get one).
+  const viewCount = await prisma.reelView.count({ where: { reelId: reel.id } });
   const boostInfo = await getActiveBoostReelInfo([reel.id]).catch(() => new Map());
   return {
     id: reel.id,
@@ -1336,6 +1340,7 @@ export async function getReelById(reelId: string, currentUserId: string | null) 
     createdAt: reel.createdAt,
     likeCount: reel._count.likes,
     commentCount: reel._count.comments,
+    viewCount,
     shareCount,
     liked: reel.likes.length > 0,
     favorited: reel.favorites.length > 0,
