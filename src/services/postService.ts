@@ -606,12 +606,40 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     }
   }
 
+  // BOT ENGAGEMENT EXCLUSION (owner order 2026-12-14): AI/bot likes,
+  // comments and reposts must not lift a post in ranking. Display
+  // counts (_count, returned to the client) stay exactly as before;
+  // only the ranking score below subtracts the AI-actor share.
+  // Aggregated with three groupBy queries over the candidate pool.
+  // On any failure the maps stay empty and ranking falls back to the
+  // previous behaviour instead of breaking the feed.
+  const botLikes = new Map<string, number>();
+  const botComments = new Map<string, number>();
+  const botReposts = new Map<string, number>();
+  if (aiUserIds.size > 0 && candidatePosts.length > 0) {
+    try {
+      const candidateIds = candidatePosts.map((p) => p.id);
+      const aiIds = [...aiUserIds];
+      const [likeRows, commentRows, repostRows] = await Promise.all([
+        prisma.like.groupBy({ by: ['postId'], where: { postId: { in: candidateIds }, userId: { in: aiIds } }, _count: { _all: true } }),
+        prisma.comment.groupBy({ by: ['postId'], where: { postId: { in: candidateIds }, userId: { in: aiIds }, parentCommentId: null }, _count: { _all: true } }),
+        prisma.post.groupBy({ by: ['originalPostId'], where: { originalPostId: { in: candidateIds }, userId: { in: aiIds } }, _count: { _all: true } }),
+      ]);
+      for (const r of likeRows) botLikes.set(r.postId, r._count._all);
+      for (const r of commentRows) botComments.set(r.postId, r._count._all);
+      for (const r of repostRows) if (r.originalPostId) botReposts.set(r.originalPostId, r._count._all);
+    } catch {}
+  }
+
   const now = Date.now();
   const isFirstPage = safeOffset === 0;
   const scored = candidatePosts.map((post) => {
     const hoursOld = (now - new Date(post.createdAt).getTime()) / 3600000;
     const recencyScore = WEIGHTS.recencyBase / (hoursOld + 2);
-    const rawEngagement = post._count.likes * WEIGHTS.like + post._count.comments * WEIGHTS.comment + post._count.reposts * WEIGHTS.share;
+    const rankingLikes = Math.max(0, post._count.likes - (botLikes.get(post.id) || 0));
+    const rankingComments = Math.max(0, post._count.comments - (botComments.get(post.id) || 0));
+    const rankingReposts = Math.max(0, post._count.reposts - (botReposts.get(post.id) || 0));
+    const rawEngagement = rankingLikes * WEIGHTS.like + rankingComments * WEIGHTS.comment + rankingReposts * WEIGHTS.share;
     // FIX 1 (2026-10-15): engagement time-decay — value halves every ~24h so old viral
     // posts sink and fresh posts can surface instead of being buried forever.
     const engagementScore = rawEngagement / (1 + hoursOld / 24);

@@ -568,6 +568,35 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     } catch {}
   }
 
+  // BOT ENGAGEMENT EXCLUSION (owner order 2026-12-14): AI/bot likes,
+  // comments and views must not lift a reel in ranking. Display
+  // counts (likeCount/commentCount/viewCount returned below) stay
+  // exactly as before; only ranking signals subtract the AI share.
+  // On any failure the maps stay empty and ranking falls back to the
+  // previous behaviour instead of breaking the feed.
+  const botReelLikes = new Map<string, number>();
+  const botReelComments = new Map<string, number>();
+  const botReelViews = new Map<string, number>();
+  if (aiUserIds.size > 0 && reelIds.length > 0) {
+    try {
+      const aiIds = [...aiUserIds];
+      const [likeRows, commentRows, viewRows] = await Promise.all([
+        prisma.reelLike.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds }, userId: { in: aiIds } }, _count: { _all: true } }),
+        prisma.reelComment.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds }, userId: { in: aiIds } }, _count: { _all: true } }),
+        prisma.reelView.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds }, viewerId: { in: aiIds } }, _count: { _all: true } }),
+      ]);
+      for (const r of likeRows) botReelLikes.set(r.reelId, r._count._all);
+      for (const r of commentRows) botReelComments.set(r.reelId, r._count._all);
+      for (const r of viewRows) botReelViews.set(r.reelId, r._count._all);
+    } catch {}
+  }
+  const rankingLikesOf = (r: { id: string; _count: { likes: number } }) =>
+    Math.max(0, r._count.likes - (botReelLikes.get(r.id) || 0));
+  const rankingCommentsOf = (r: { id: string; _count: { comments: number } }) =>
+    Math.max(0, r._count.comments - (botReelComments.get(r.id) || 0));
+  const rankingViewsOf = (reelId: string) =>
+    Math.max(0, (viewCounts.get(reelId) || 0) - (botReelViews.get(reelId) || 0));
+
   // CREATOR-VIEW EXCLUSION (2026-11-02, C3): reel_views is unique on
   // (reel_id, viewer_id), so a creator previewing their own reel adds at
   // most one row. Fetch rows where the viewer is any candidate author,
@@ -588,8 +617,8 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     } catch {}
   }
   // Popularity EXCLUDING the creator's own view (views + likes).
-  const popularityExclCreatorOf = (x: { reel: { id: string; _count: { likes: number } } }) =>
-    Math.max(0, (viewCounts.get(x.reel.id) || 0) - (creatorViewed.has(x.reel.id) ? 1 : 0)) + x.reel._count.likes;
+  const popularityExclCreatorOf = (x: { reel: { id: string; userId: string; _count: { likes: number } } }) =>
+    Math.max(0, rankingViewsOf(x.reel.id) - (creatorViewed.has(x.reel.id) && !aiUserIds.has(x.reel.userId) ? 1 : 0)) + rankingLikesOf(x.reel);
 
   // Full seen set for THIS user. The viewHistory used for personalization
   // above is capped at the last 200 views, which is too small to keep
@@ -650,9 +679,9 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     if (contactIds.has(r.userId)) score += 100;
 
     // 3. Engagement score (0-20 points, log scale)
-    const likes = r._count.likes;
-    const comments = r._count.comments;
-    const views = viewCounts.get(r.id) || 0;
+    const likes = rankingLikesOf(r);
+    const comments = rankingCommentsOf(r);
+    const views = rankingViewsOf(r.id);
     const engagement = Math.log10(1 + likes + comments * 2 + views * 0.5);
     score += Math.min(engagement * 5, 20);
 
@@ -730,7 +759,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // id (deterministic).
   // (Following tab stays chronological as fetched from the DB.)
   if (!isFollowingFeed) {
-    const popularityOf = (x: (typeof scored)[number]) => (viewCounts.get(x.reel.id) || 0) + x.reel._count.likes;
+    const popularityOf = (x: (typeof scored)[number]) => rankingViewsOf(x.reel.id) + rankingLikesOf(x.reel);
     const blendedOf = (x: (typeof scored)[number]) =>
       x.score + Math.min(50, 25 * Math.log10(1 + popularityOf(x)));
     scored.sort((a, b) => {
@@ -1411,6 +1440,26 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
       for (const row of vc) viewCounts.set(row.reel_id, Number(row.cnt));
     } catch {}
   }
+  // BOT ENGAGEMENT EXCLUSION (owner order 2026-12-14): the top sort
+  // uses human-only views+likes; returned viewCount/likeCount stay
+  // the full display counts. Failure falls back to previous order.
+  const botLikes = new Map<string, number>();
+  const botViews = new Map<string, number>();
+  if (reelIds.length) {
+    try {
+      const aiIds = (await prisma.aIAgent.findMany({ select: { userId: true } }))
+        .map((a) => a.userId)
+        .filter(Boolean) as string[];
+      if (aiIds.length) {
+        const [likeRows, viewRows] = await Promise.all([
+          prisma.reelLike.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds }, userId: { in: aiIds } }, _count: { _all: true } }),
+          prisma.reelView.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds }, viewerId: { in: aiIds } }, _count: { _all: true } }),
+        ]);
+        for (const r of likeRows) botLikes.set(r.reelId, r._count._all);
+        for (const r of viewRows) botViews.set(r.reelId, r._count._all);
+      }
+    } catch {}
+  }
   const ranked = pool.map((r) => ({
     id: r.id,
     createdAt: r.createdAt,
@@ -1420,10 +1469,13 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
     durationSec: r.durationSec,
     viewCount: viewCounts.get(r.id) || 0,
     likeCount: r._count.likes,
+    rankingPopularity:
+      Math.max(0, (viewCounts.get(r.id) || 0) - (botViews.get(r.id) || 0)) +
+      Math.max(0, r._count.likes - (botLikes.get(r.id) || 0)),
   }));
   if (sort === 'top') {
     ranked.sort((a, b) => {
-      const byPopularity = (b.viewCount + b.likeCount) - (a.viewCount + a.likeCount);
+      const byPopularity = b.rankingPopularity - a.rankingPopularity;
       if (byPopularity !== 0) return byPopularity;
       const byDate = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       if (byDate !== 0) return byDate;
@@ -1431,7 +1483,9 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
     });
   }
   const total = ranked.length;
-  const page = ranked.slice(safeOffset, safeOffset + safeLimit);
+  const page = ranked
+    .slice(safeOffset, safeOffset + safeLimit)
+    .map(({ rankingPopularity, ...rest }) => rest);
   return { reels: page, total, sort, limit: safeLimit, offset: safeOffset };
 }
 
