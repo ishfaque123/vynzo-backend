@@ -474,11 +474,12 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   const contactIds = new Set<string>();
   const affinityMap = new Map<string, number>();
   const seenPostIds = new Set<string>();
-  // GUEST SEEN ROTATION (2026-12-14): seed the seen set from the
-  // guest's locally stored shown ids. Everything downstream (pool
+  // SEEN ROTATION (2026-12-14): seed the seen set from the client's
+  // shown ids (guest localStorage; SSR/snapshot page on screen for
+  // both guest and signed-in reloads). Everything downstream (pool
   // extension, seen factor, SEEN RULE 2, newest-unseen pin) then
-  // rotates the guest first page exactly like a signed-in viewer.
-  if (!currentUserId) for (const id of guestSeenIds) seenPostIds.add(id);
+  // rotates the first page past what is already on screen.
+  for (const id of guestSeenIds) seenPostIds.add(id);
   if (viewerContextPromise) {
     const [followRows, me, contacts, pastLikes, pastComments, watchRows, seenRows] = await viewerContextPromise;
     for (const f of followRows) followingIds.add(f.followingId);
