@@ -1105,6 +1105,29 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
             orderedIds = orderBoostIdsForViewer(eligibleIds, infoMap, affinities);
           }
         }
+        // PROMOTION BOOST BAN (owner clarification 2026-12-15): a post
+        // classified as other-platform / investment-scheme promotion
+        // (promotionDemotionFactor < 1) must NOT receive a Boost slot —
+        // its ranking only ever goes DOWN (demoted organic score), never
+        // up via paid insertion at positions 1/3. Filter BEFORE the
+        // page rotation slice so normal boosts still fill both slots.
+        // Raw factor (no followed-author floor): promotion is promotion
+        // even for followers. Normal/business posts score 1, unchanged.
+        {
+          const promoRows = await prisma.post.findMany({
+            where: { ...candidateWhere, id: { in: orderedIds } },
+            select: { id: true, content: true, originalPost: { select: { content: true } } },
+          });
+          const promoById = new Map(promoRows.map((p) => [p.id, p]));
+          orderedIds = orderedIds.filter((id) => {
+            const row = promoById.get(id);
+            if (!row) return false;
+            return Math.min(
+              promotionDemotionFactor(row.content),
+              promotionDemotionFactor(row.originalPost?.content)
+            ) >= 1;
+          });
+        }
         const slotIds = orderedIds.slice(pageIndex * 2, pageIndex * 2 + 2);
         if (slotIds.length > 0) {
           const boostedWhere: any = { ...candidateWhere, id: { in: slotIds } };
@@ -1117,7 +1140,14 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
           const ordered = slotIds
             .map((id) => byId.get(id))
             .filter((p): p is NonNullable<typeof p> => !!p)
-            .filter((p) => !hiddenIds.includes(p.id));
+            .filter((p) => !hiddenIds.includes(p.id))
+            // Defense in depth (2026-12-15): never insert a promotion
+            // post into a Boost slot, even if the pre-filter above is
+            // ever bypassed.
+            .filter((p) => Math.min(
+              promotionDemotionFactor((p as any).content),
+              promotionDemotionFactor((p as any).originalPost?.content)
+            ) >= 1);
           if (ordered.length > 0) {
             boostedPostIds = new Set(ordered.map((p) => p.id));
             // Insert the later slot first so the first slot keeps its
@@ -1152,8 +1182,15 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   const boostInfo = await getActiveBoostPostInfo(posts.map((p) => p.id)).catch(() => new Map());
   for (const dto of posts) {
     const info = boostInfo.get(dto.id);
-    if (info || boostedPostIds.has(dto.id)) dto.isBoosted = true;
-    if (info) dto.boostButton = boostButtonFor(info);
+    // Promotion posts get no Boost treatment at all (2026-12-15): no
+    // slot above, and no Sponsored flag / boost button here either —
+    // they appear only at their demoted organic position.
+    const isPromotion = Math.min(
+      promotionDemotionFactor(dto.content),
+      promotionDemotionFactor(dto.originalPost?.content)
+    ) < 1;
+    if (!isPromotion && (info || boostedPostIds.has(dto.id))) dto.isBoosted = true;
+    if (!isPromotion && info) dto.boostButton = boostButtonFor(info);
   }
   return { posts, hasMore };
 }

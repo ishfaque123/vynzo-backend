@@ -1180,6 +1180,25 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             orderedIds = orderBoostIdsForViewer(eligibleIds, infoMap, affinities);
           }
         }
+        // PROMOTION BOOST BAN (owner clarification 2026-12-15): a reel
+        // classified as other-platform / investment-scheme promotion
+        // (promotionDemotionFactor < 1) must NOT receive a Boost slot —
+        // its ranking only ever goes DOWN (demoted organic score), never
+        // up via paid insertion at positions 1/3. Filter BEFORE the
+        // page rotation slice so normal boosts still fill both slots.
+        // Raw factor (no followed-author floor). Normal/business reels
+        // score 1 and are unchanged.
+        {
+          const promoRows = await prisma.reel.findMany({
+            where: { id: { in: orderedIds } },
+            select: { id: true, caption: true },
+          });
+          const promoById = new Map(promoRows.map((r) => [r.id, r]));
+          orderedIds = orderedIds.filter((id) => {
+            const row = promoById.get(id);
+            return !!row && promotionDemotionFactor(row.caption) >= 1;
+          });
+        }
         const slotIds = orderedIds.slice(pageIndex * 2, pageIndex * 2 + 2);
         if (slotIds.length > 0) {
           const boostedReels = await prisma.reel.findMany({
@@ -1198,10 +1217,15 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             // Private authors follow the pool rule (own/followers only);
             // guests additionally never see a suspended author's boost
             // (shared guest predicate: public, ACTIVE author).
-            .filter((r) => (!r.user?.isPrivate || followingSet.has(r.userId)) && (currentUserId || isReelVisibleToGuest(r)));
+            .filter((r) => (!r.user?.isPrivate || followingSet.has(r.userId)) && (currentUserId || isReelVisibleToGuest(r)))
+            // Defense in depth (2026-12-15): never insert a promotion
+            // reel into a Boost slot, even if the pre-filter above is
+            // ever bypassed.
+            .filter((r) => promotionDemotionFactor(r.caption) >= 1);
           if (ordered.length > 0) {
             boostedReelIds = new Set(ordered.map((r) => r.id));
-            const wrapped = ordered.map((reel) => ({ reel, score: 0, promoFactor: 1, tier: tierOf(reel.userId, reel.user) }));
+            // Real promoFactor, never a hardcoded 1 bypass (2026-12-15).
+            const wrapped = ordered.map((reel) => ({ reel, score: 0, promoFactor: promotionDemotionFactor(reel.caption), tier: tierOf(reel.userId, reel.user) }));
             // Insert the later slot first so the first slot keeps its
             // index. First page: indexes 0 and 2; later pages: 1 and 4.
             const firstIdx = pageIndex === 0 ? 0 : 1;
@@ -1262,7 +1286,10 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     const theyFollow = followerSet.has(r.userId);
     const friendStatus = isMine ? 'self' : iFollow && theyFollow ? 'friends' : iFollow ? 'following' : theyFollow ? 'follow_back' : 'none';
     const author = r.user ? { id: r.user.id, username: (r.user as any).username || '', displayName: ((r.user as any).displayName || '').trim(), profilePictureUrl: (r.user as any).profilePictureUrl || null, isVerified: !!(r.user as any).isVerified } : null;
-    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: (r as any)._count?.likes || 0, commentCount: (r as any)._count?.comments || 0, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: likedReelIdSet.has(r.id), favorited: favoritedReelIdSet.has(r.id), isMine, isBoosted: boostedReelIds.has(r.id) || boostInfo.has(r.id), boostButton: boostButtonFor(boostInfo.get(r.id)), friendStatus, shareCode: shareCodeMap.get(r.id) ?? null };
+    // Promotion reels get no Boost treatment at all (2026-12-15): no
+    // slot above, and no Sponsored flag / boost button here either.
+    const isPromotion = promotionDemotionFactor(r.caption) < 1;
+    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: (r as any)._count?.likes || 0, commentCount: (r as any)._count?.comments || 0, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: likedReelIdSet.has(r.id), favorited: favoritedReelIdSet.has(r.id), isMine, isBoosted: !isPromotion && (boostedReelIds.has(r.id) || boostInfo.has(r.id)), boostButton: isPromotion ? null : boostButtonFor(boostInfo.get(r.id)), friendStatus, shareCode: shareCodeMap.get(r.id) ?? null };
   });
   return { reels: reelsWithStatus, hasMore: excludeSet.size ? rankedPageLength < total : safeOffset + rankedPageLength < total };
 }
