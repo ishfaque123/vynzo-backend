@@ -46,7 +46,22 @@ export const app = express();
 app.set('trust proxy', 1);
 
 app.use(helmet());
-app.use(cors({ origin: env.frontendUrl, credentials: true }));
+// CORS ORIGINS (2026-12-14): the site answers on BOTH the apex
+// (frianzo.online, the Android app WebView origin) and www
+// (www.frianzo.online, web). A single FRONTEND_URL origin made the
+// browser block every API fetch from the other origin: the guest
+// feed painted the SSR page and never swapped on reload/pull
+// (same posts, no reels, silent retry behind the posts).
+// Allow exactly the apex + www pair of the configured frontend host.
+const frontendOrigin = new URL(env.frontendUrl).origin;
+const frontendHost = new URL(env.frontendUrl).hostname;
+const apexHost = frontendHost.startsWith('www.') ? frontendHost.slice(4) : frontendHost;
+export const allowedFrontendOrigins = [
+  frontendOrigin,
+  `https://${apexHost}`,
+  `https://www.${apexHost}`,
+].filter((origin, index, all) => all.indexOf(origin) === index);
+app.use(cors({ origin: allowedFrontendOrigins, credentials: true }));
 app.use(cookieParser());
 app.use(express.json({ limit: '2mb' }));
 // PayFast gateway callbacks and payment returns are mounted BEFORE
