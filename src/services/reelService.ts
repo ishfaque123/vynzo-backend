@@ -14,6 +14,33 @@ import { getActiveBoostReelIds, getActiveBoostReelInfo, boostButtonFor, getStale
 
 const authorSelect = { id: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true };
 
+// REELS PERF (2026-12-14): guest /api/reels measured 10.2s live. The
+// candidate pool loaded _count likes/comments (correlated counts over
+// up to 1000 reels) plus per-viewer likes/favorites joins for every
+// candidate, then ran view-count, bot-count, creator-view and seen
+// queries one after another. Candidates now use this light select;
+// like/comment counts come from two indexed groupBy queries, the
+// viewer's liked/favorited flags are fetched only for the final page,
+// and the independent count/seen queries run in parallel. Ranking
+// inputs and DTO fields are unchanged.
+const reelCandidateSelect = {
+  id: true, userId: true, videoUrl: true, thumbnailUrl: true,
+  caption: true, durationSec: true, category: true, createdAt: true,
+  user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
+} as const;
+
+let reelAiIdsCache: { at: number; ids: Set<string> } | null = null;
+async function getReelAiUserIds(): Promise<Set<string>> {
+  if (reelAiIdsCache && Date.now() - reelAiIdsCache.at < 60000) return reelAiIdsCache.ids;
+  const ids = new Set(
+    (await prisma.aIAgent.findMany({ select: { userId: true } }))
+      .map((a) => a.userId)
+      .filter(Boolean) as string[]
+  );
+  reelAiIdsCache = { at: Date.now(), ids };
+  return ids;
+}
+
 // Same private-account rule as getReelById: a private author's reels are
 // visible only to the author themselves and to viewers who follow them
 // (following or mutual friends). Callers must check block first, so a
@@ -428,15 +455,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     where,
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: candidateLimit,
-    include: {
-      user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
-      _count: { select: { likes: true, comments: true } },
-      // Guests have no user id, and a null userId throws inside the where
-      // filter — so the sentinel '' (no real user id) is used instead.
-      // The flags simply come back false for them.
-      likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-      favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-    },
+    select: reelCandidateSelect,
   });
 
   // C1: private authors' reels must not leak into For You for strangers.
@@ -513,12 +532,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             skip: scanned,
             take: DEEP_CHUNK,
-            include: {
-              user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
-              _count: { select: { likes: true, comments: true } },
-              likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-              favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-            },
+            select: reelCandidateSelect,
           });
           if (chunk.length === 0) break;
           scanned += chunk.length;
@@ -548,32 +562,52 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   if (!currentUserId) reels = reels.filter(isReelVisibleToGuest);
 
 
-  // REAL USER BOOST: fetch AI user IDs once for the boost below
-  const aiUserIds = new Set(
-    (await prisma.aIAgent.findMany({ select: { userId: true } }))
-      .map((a) => a.userId)
-      .filter(Boolean) as string[]
-  );
-
-  // Get view counts for candidates
+  // REELS PERF (2026-12-14): every independent ranking input below is
+  // fetched in ONE parallel batch instead of sequential awaits, and
+  // like/comment counts come from indexed groupBy queries (attached
+  // as _count, so ranking + DTO code below is unchanged).
   const reelIds = reels.map((r) => r.id);
-  let viewCounts = new Map<string, number>();
-  if (reelIds.length) {
-    try {
-      const vc = await prisma.$queryRawUnsafe<Array<{ reel_id: string; cnt: bigint }>>(
-        `SELECT reel_id, COUNT(*) AS cnt FROM reel_views WHERE reel_id IN (${reelIds.map(() => '?').join(',')}) GROUP BY reel_id`,
-        ...reelIds
-      );
-      for (const row of vc) viewCounts.set(row.reel_id, Number(row.cnt));
-    } catch {}
+  const reelAuthor = new Map(reels.map((r) => [r.id, r.userId]));
+  const candidateAuthors = [...new Set(reels.map((r) => r.userId))];
+  const [aiUserIds, likeCountRows, commentCountRows, viewCountRows, creatorViewRows, seenRows] = await Promise.all([
+    getReelAiUserIds(),
+    reelIds.length
+      ? prisma.reelLike.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds } }, _count: { _all: true } }).catch(() => [] as Array<{ reelId: string; _count: { _all: number } }>)
+      : Promise.resolve([] as Array<{ reelId: string; _count: { _all: number } }>),
+    reelIds.length
+      ? prisma.reelComment.groupBy({ by: ['reelId'], where: { reelId: { in: reelIds } }, _count: { _all: true } }).catch(() => [] as Array<{ reelId: string; _count: { _all: number } }>)
+      : Promise.resolve([] as Array<{ reelId: string; _count: { _all: number } }>),
+    reelIds.length
+      ? prisma.$queryRawUnsafe<Array<{ reel_id: string; cnt: bigint }>>(
+          `SELECT reel_id, COUNT(*) AS cnt FROM reel_views WHERE reel_id IN (${reelIds.map(() => '?').join(',')}) GROUP BY reel_id`,
+          ...reelIds
+        ).catch(() => [] as Array<{ reel_id: string; cnt: bigint }>)
+      : Promise.resolve([] as Array<{ reel_id: string; cnt: bigint }>),
+    // CREATOR-VIEW EXCLUSION rows (see popularityExclCreatorOf below).
+    reelIds.length && candidateAuthors.length
+      ? prisma.reelView.findMany({
+          where: { reelId: { in: reelIds }, viewerId: { in: candidateAuthors } },
+          select: { reelId: true, viewerId: true },
+        }).catch(() => [] as Array<{ reelId: string; viewerId: string }>)
+      : Promise.resolve([] as Array<{ reelId: string; viewerId: string }>),
+    // Full seen set for THIS user (viewHistory above is capped at 200).
+    reelIds.length && currentUserId
+      ? prisma.reelView.findMany({ where: { viewerId: currentUserId }, select: { reelId: true } }).catch(() => [] as Array<{ reelId: string }>)
+      : Promise.resolve([] as Array<{ reelId: string }>),
+  ]);
+  const likeCounts = new Map(likeCountRows.map((r) => [r.reelId, r._count._all]));
+  const commentCounts = new Map(commentCountRows.map((r) => [r.reelId, r._count._all]));
+  for (const r of reels) {
+    (r as any)._count = { likes: likeCounts.get(r.id) || 0, comments: commentCounts.get(r.id) || 0 };
   }
+  const viewCounts = new Map<string, number>();
+  for (const row of viewCountRows) viewCounts.set(row.reel_id, Number(row.cnt));
 
   // BOT ENGAGEMENT EXCLUSION (owner order 2026-12-14): AI/bot likes,
   // comments and views must not lift a reel in ranking. Display
-  // counts (likeCount/commentCount/viewCount returned below) stay
-  // exactly as before; only ranking signals subtract the AI share.
-  // On any failure the maps stay empty and ranking falls back to the
-  // previous behaviour instead of breaking the feed.
+  // counts stay exactly as before; only ranking signals subtract the
+  // AI share. On any failure the maps stay empty and ranking falls
+  // back to the previous behaviour instead of breaking the feed.
   const botReelLikes = new Map<string, number>();
   const botReelComments = new Map<string, number>();
   const botReelViews = new Map<string, number>();
@@ -590,42 +624,24 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       for (const r of viewRows) botReelViews.set(r.reelId, r._count._all);
     } catch {}
   }
-  const rankingLikesOf = (r: { id: string; _count: { likes: number } }) =>
-    Math.max(0, r._count.likes - (botReelLikes.get(r.id) || 0));
-  const rankingCommentsOf = (r: { id: string; _count: { comments: number } }) =>
-    Math.max(0, r._count.comments - (botReelComments.get(r.id) || 0));
+  const rankingLikesOf = (r: { id: string }) =>
+    Math.max(0, ((r as any)._count?.likes || 0) - (botReelLikes.get(r.id) || 0));
+  const rankingCommentsOf = (r: { id: string }) =>
+    Math.max(0, ((r as any)._count?.comments || 0) - (botReelComments.get(r.id) || 0));
   const rankingViewsOf = (reelId: string) =>
     Math.max(0, (viewCounts.get(reelId) || 0) - (botReelViews.get(reelId) || 0));
 
-  // CREATOR-VIEW EXCLUSION (2026-11-02, C3): reel_views is unique on
-  // (reel_id, viewer_id), so a creator previewing their own reel adds at
-  // most one row. Fetch rows where the viewer is any candidate author,
-  // then keep only rows where the viewer IS that reel's author, so a
-  // creator's own activation never counts against discovery eligibility.
-  const reelAuthor = new Map(reels.map((r) => [r.id, r.userId]));
-  const candidateAuthors = [...new Set(reels.map((r) => r.userId))];
+  // CREATOR-VIEW EXCLUSION (2026-11-02, C3): keep only rows where the
+  // viewer IS that reel's author, so a creator's own activation never
+  // counts against discovery eligibility.
   const creatorViewed = new Set<string>();
-  if (reelIds.length && candidateAuthors.length) {
-    try {
-      const rows = await prisma.reelView.findMany({
-        where: { reelId: { in: reelIds }, viewerId: { in: candidateAuthors } },
-        select: { reelId: true, viewerId: true },
-      }).catch(() => [] as Array<{ reelId: string; viewerId: string }>);
-      for (const row of rows) {
-        if (reelAuthor.get(row.reelId) === row.viewerId) creatorViewed.add(row.reelId);
-      }
-    } catch {}
+  for (const row of creatorViewRows) {
+    if (reelAuthor.get(row.reelId) === row.viewerId) creatorViewed.add(row.reelId);
   }
   // Popularity EXCLUDING the creator's own view (views + likes).
-  const popularityExclCreatorOf = (x: { reel: { id: string; userId: string; _count: { likes: number } } }) =>
+  const popularityExclCreatorOf = (x: { reel: { id: string; userId: string } }) =>
     Math.max(0, rankingViewsOf(x.reel.id) - (creatorViewed.has(x.reel.id) && !aiUserIds.has(x.reel.userId) ? 1 : 0)) + rankingLikesOf(x.reel);
 
-  // Full seen set for THIS user. The viewHistory used for personalization
-  // above is capped at the last 200 views, which is too small to keep
-  // repeats out of a heavy viewer's feed, so fetch every viewed reel id.
-  const seenRows = reelIds.length && currentUserId
-    ? await prisma.reelView.findMany({ where: { viewerId: currentUserId }, select: { reelId: true } }).catch(() => [] as Array<{ reelId: string }>)
-    : [];
   const seenReelIds = new Set<string>([...viewedReelIds, ...seenRows.map((v: { reelId: string }) => v.reelId)]);
 
   // Score each reel
@@ -1162,12 +1178,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
               // the "never your own reel" rule is vacuous for them.
               userId: { ...(currentUserId ? { not: currentUserId } : {}), ...(blockedIds.size ? { notIn: [...blockedIds] } : {}) },
             },
-            include: {
-              user: { select: { id: true, city: true, country: true, province: true, username: true, displayName: true, profilePictureUrl: true, isVerified: true, isPrivate: true, accountStatus: true } },
-              _count: { select: { likes: true, comments: true } },
-              likes: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-              favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
-            },
+            select: { ...reelCandidateSelect, _count: { select: { likes: true, comments: true } } },
           });
           const byId = new Map(boostedReels.map((r) => [r.id, r]));
           const ordered = slotIds
@@ -1221,14 +1232,26 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   const shareCodeMap = new Map(shareRows.map((s) => [s.targetId, s.code]));
   const shareCountMap = await getShareEventCounts('reel', pagedReelIds);
 
-  const boostInfo = await getActiveBoostReelInfo(pagedReelIds).catch(() => new Map());
+  // REELS PERF: viewer's liked/favorited flags only for the final
+  // page (was a join on every one of up to 1000+ candidates).
+  const [likedRows, favoritedRows, boostInfo] = await Promise.all([
+    currentUserId && pagedReelIds.length
+      ? prisma.reelLike.findMany({ where: { userId: currentUserId, reelId: { in: pagedReelIds } }, select: { reelId: true } }).catch(() => [] as Array<{ reelId: string }>)
+      : Promise.resolve([] as Array<{ reelId: string }>),
+    currentUserId && pagedReelIds.length
+      ? prisma.reelFavorite.findMany({ where: { userId: currentUserId, reelId: { in: pagedReelIds } }, select: { reelId: true } }).catch(() => [] as Array<{ reelId: string }>)
+      : Promise.resolve([] as Array<{ reelId: string }>),
+    getActiveBoostReelInfo(pagedReelIds).catch(() => new Map()),
+  ]);
+  const likedReelIdSet = new Set(likedRows.map((r) => r.reelId));
+  const favoritedReelIdSet = new Set(favoritedRows.map((r) => r.reelId));
   const reelsWithStatus = paged.map(({ reel: r }) => {
     const isMine = r.userId === currentUserId;
     const iFollow = followingSet2.has(r.userId);
     const theyFollow = followerSet.has(r.userId);
     const friendStatus = isMine ? 'self' : iFollow && theyFollow ? 'friends' : iFollow ? 'following' : theyFollow ? 'follow_back' : 'none';
     const author = r.user ? { id: r.user.id, username: (r.user as any).username || '', displayName: ((r.user as any).displayName || '').trim(), profilePictureUrl: (r.user as any).profilePictureUrl || null, isVerified: !!(r.user as any).isVerified } : null;
-    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: r._count.likes, commentCount: r._count.comments, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: (r as any).likes?.length > 0, favorited: (r as any).favorites?.length > 0, isMine, isBoosted: boostedReelIds.has(r.id) || boostInfo.has(r.id), boostButton: boostButtonFor(boostInfo.get(r.id)), friendStatus, shareCode: shareCodeMap.get(r.id) ?? null };
+    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: (r as any)._count?.likes || 0, commentCount: (r as any)._count?.comments || 0, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: likedReelIdSet.has(r.id), favorited: favoritedReelIdSet.has(r.id), isMine, isBoosted: boostedReelIds.has(r.id) || boostInfo.has(r.id), boostButton: boostButtonFor(boostInfo.get(r.id)), friendStatus, shareCode: shareCodeMap.get(r.id) ?? null };
   });
   return { reels: reelsWithStatus, hasMore: excludeSet.size ? rankedPageLength < total : safeOffset + rankedPageLength < total };
 }

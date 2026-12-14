@@ -32,16 +32,69 @@ async function getShareCodeMap(
   return new Map(rows.map((r) => [r.targetId, r.code]));
 }
 
-export async function toPostDTO(post: any, currentUserId?: string, shareCodeMap?: Map<string, string>): Promise<any> {
+type PostDtoBatch = {
+  friendStatusByAuthor: Map<string, string>;
+  externalSharesByPost: Map<string, number>;
+};
+
+// SPEED (2026-12-14): toPostDTO used to run getFriendStatus (block +
+// 2 follow queries) and a shareEvent count PER POST — a 20-post page
+// fired ~80 small queries. Lists now precompute both in 4 batched
+// queries total (blocks, follows both ways, share groupBy).
+export async function toPostDTOs(posts: any[], currentUserId?: string, shareCodeMap?: Map<string, string>): Promise<any[]> {
+  const all = [...posts, ...posts.map((x) => x.originalPost).filter(Boolean)];
+  const authorIds = [...new Set(all.map((x) => x.userId).filter(Boolean))];
+  const postIds = [...new Set(all.map((x) => x.id).filter(Boolean))];
+  const [blockedRows, iFollowRows, theyFollowRows, shareRows] = await Promise.all([
+    currentUserId && authorIds.length
+      ? prisma.block.findMany({
+          where: { OR: [{ blockerId: currentUserId, blockedId: { in: authorIds } }, { blockerId: { in: authorIds }, blockedId: currentUserId }] },
+          select: { blockerId: true, blockedId: true },
+        }).catch(() => [] as Array<{ blockerId: string; blockedId: string }>)
+      : Promise.resolve([] as Array<{ blockerId: string; blockedId: string }>),
+    currentUserId && authorIds.length
+      ? prisma.follow.findMany({ where: { followerId: currentUserId, followingId: { in: authorIds } }, select: { followingId: true } }).catch(() => [] as Array<{ followingId: string }>)
+      : Promise.resolve([] as Array<{ followingId: string }>),
+    currentUserId && authorIds.length
+      ? prisma.follow.findMany({ where: { followerId: { in: authorIds }, followingId: currentUserId }, select: { followerId: true } }).catch(() => [] as Array<{ followerId: string }>)
+      : Promise.resolve([] as Array<{ followerId: string }>),
+    postIds.length
+      ? prisma.shareEvent.groupBy({ by: ['targetId'], where: { targetType: 'post', targetId: { in: postIds } }, _count: { _all: true } }).catch(() => [] as Array<{ targetId: string; _count: { _all: number } }>)
+      : Promise.resolve([] as Array<{ targetId: string; _count: { _all: number } }>),
+  ]);
+  const blockedIds = new Set(blockedRows.map((b) => (b.blockerId === currentUserId ? b.blockedId : b.blockerId)));
+  const iFollow = new Set(iFollowRows.map((r) => r.followingId));
+  const theyFollow = new Set(theyFollowRows.map((r) => r.followerId));
+  const friendStatusByAuthor = new Map<string, string>();
+  for (const id of authorIds) {
+    friendStatusByAuthor.set(
+      id,
+      !currentUserId || blockedIds.has(id) ? 'none'
+        : id === currentUserId ? 'self'
+        : iFollow.has(id) && theyFollow.has(id) ? 'friends'
+        : iFollow.has(id) ? 'following'
+        : theyFollow.has(id) ? 'follow_back' : 'none'
+    );
+  }
+  const batch: PostDtoBatch = {
+    friendStatusByAuthor,
+    externalSharesByPost: new Map(shareRows.map((r) => [r.targetId, r._count._all])),
+  };
+  return Promise.all(posts.map((post) => toPostDTO(post, currentUserId, shareCodeMap, batch)));
+}
+
+export async function toPostDTO(post: any, currentUserId?: string, shareCodeMap?: Map<string, string>, batch?: PostDtoBatch): Promise<any> {
   const myLike = currentUserId ? post.likes?.find((l: any) => l.userId === currentUserId) : null;
   const isSaved = currentUserId ? (post.favorites?.some((f: any) => f.userId === currentUserId) ?? false) : false;
-  const friendStatus = await getFriendStatus(currentUserId, post.userId);
+  const friendStatus = batch ? (batch.friendStatusByAuthor.get(post.userId) ?? 'none') : await getFriendStatus(currentUserId, post.userId);
   const reactionCounts: Record<string, number> = {};
   for (const like of post.likes || []) reactionCounts[like.type] = (reactionCounts[like.type] || 0) + 1;
 
   // shareCount = in-app reposts + external share taps (ShareEvent rows).
   // Reposts never create a ShareEvent, so the two parts cannot double-count.
-  const externalShares = await prisma.shareEvent.count({ where: { targetType: 'post', targetId: post.id } }).catch(() => 0);
+  const externalShares = batch
+    ? (batch.externalSharesByPost.get(post.id) ?? 0)
+    : await prisma.shareEvent.count({ where: { targetType: 'post', targetId: post.id } }).catch(() => 0);
 
   return {
     id: post.id,
@@ -91,27 +144,63 @@ export async function toPostDTO(post: any, currentUserId?: string, shareCodeMap?
     author: toAuthorDTO(post.user),
     friendStatus,
     taggedUsers: post.tags?.map((t: any) => toAuthorDTO(t.user)) ?? [],
-    originalPost: post.originalPost ? await toPostDTO(post.originalPost, currentUserId, shareCodeMap) : null,
+    originalPost: post.originalPost ? await toPostDTO(post.originalPost, currentUserId, shareCodeMap, batch) : null,
     shareCode: shareCodeMap?.get(post.id) ?? null,
   };
 }
 
+// SPEED (2026-12-14): was user:true + likes:true + favorites:true +
+// tags with full user rows — every post dragged full author rows and
+// every like/favorite row. Only the fields DTOs/filters actually
+// read are selected now; DTO output is unchanged.
+const postAuthorSelect = {
+  id: true, username: true, displayName: true, profilePictureUrl: true,
+  isVerified: true, isPrivate: true, accountStatus: true,
+  country: true, city: true, province: true,
+} as const;
 export const includeShape = {
-  user: true,
+  user: { select: postAuthorSelect },
   _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
-  likes: true,
-  favorites: true,
-  tags: { include: { user: true } },
+  likes: { select: { userId: true, type: true } },
+  favorites: { select: { userId: true } },
+  tags: { select: { user: { select: postAuthorSelect } } },
   originalPost: {
     include: {
-      user: true,
+      user: { select: postAuthorSelect },
       _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
-      likes: true,
-      favorites: true,
-      tags: { include: { user: true } },
+      likes: { select: { userId: true, type: true } },
+      favorites: { select: { userId: true } },
+      tags: { select: { user: { select: postAuthorSelect } } },
     },
   },
 };
+
+// FEED PERF (2026-12-14): ranking only needs id/author/age/counts and
+// author location/verified. Loading includeShape (full author row, ALL
+// likes, ALL favorites, tags+users, original post tree) for every one
+// of 305-3300+ candidates made even guest feed take 17-22s live.
+// Candidates use this light select; only the final page is hydrated
+// with includeShape below, so DTOs are unchanged.
+const candidateSelect = {
+  id: true,
+  userId: true,
+  createdAt: true,
+  user: { select: { country: true, city: true, province: true, isVerified: true } },
+  _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
+} as const;
+
+// AI author ids change rarely; cache 60s instead of a query per feed load.
+let aiIdsCache: { at: number; ids: Set<string> } | null = null;
+async function getAiUserIds(): Promise<Set<string>> {
+  if (aiIdsCache && Date.now() - aiIdsCache.at < 60000) return aiIdsCache.ids;
+  const ids = new Set(
+    (await prisma.aIAgent.findMany({ select: { userId: true } }))
+      .map((a) => a.userId)
+      .filter(Boolean) as string[]
+  );
+  aiIdsCache = { at: Date.now(), ids };
+  return ids;
+}
 
 export async function getMyDailyPostStatus(userId: string) {
   const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -331,16 +420,12 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     where: candidateWhere,
     take: poolSize,
     orderBy: { createdAt: 'desc' },
-    include: includeShape,
+    select: candidateSelect,
   });
 
   // REAL USER BOOST (user-ordered 2026-10-17): real users' posts get priority
   // over AI-generated content in the feed.
-  const aiUserIds = new Set(
-    (await prisma.aIAgent.findMany({ select: { userId: true } }))
-      .map((a) => a.userId)
-      .filter(Boolean) as string[]
-  );
+  const aiUserIds = await getAiUserIds();
   const REAL_USER_BOOST = 150;
 
   let currentUserCountry: string | null = null;
@@ -361,25 +446,25 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
       const contacts = await prisma.userContact.findMany({ where: { ownerId: currentUserId }, select: { contactUserId: true } });
       for (const c of contacts) contactIds.add(c.contactUserId);
     } catch {}
-    // Affinity from likes (weight 1x)
-    const pastLikes = await prisma.like.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []);
+    // Affinity: likes + comments + watch time in parallel (was 3
+    // sequential round trips). Watch affinity bounded to 90 days —
+    // the boost caps at 100 anyway, all-time sums only cost scan time.
+    const [pastLikes, pastComments, watchRows] = await Promise.all([
+      prisma.like.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []),
+      prisma.comment.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []),
+      prisma.$queryRawUnsafe<Array<{ user_id: string; total_sec: number }>>(
+        `SELECT p.user_id, SUM(pv.watch_sec) as total_sec FROM post_views pv JOIN posts p ON p.id = pv.post_id WHERE pv.viewer_id = ? AND pv.created_at >= DATE_SUB(NOW(), INTERVAL 90 DAY) GROUP BY p.user_id`,
+        currentUserId
+      ).catch(() => [] as Array<{ user_id: string; total_sec: number }>),
+    ]);
     for (const l of pastLikes) affinityMap.set(l.post.userId, (affinityMap.get(l.post.userId) || 0) + WEIGHTS.affinityPerPastLike);
-    // Affinity from comments (weight 1.5x - commenting shows stronger interest)
-    const pastComments = await prisma.comment.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []);
     for (const cm of pastComments) {
       if (cm.post?.userId) affinityMap.set(cm.post.userId, (affinityMap.get(cm.post.userId) || 0) + WEIGHTS.affinityPerComment);
     }
-    // Affinity from watch time (dwell time on posts)
-    try {
-      const watchRows = await prisma.$queryRawUnsafe<Array<{ user_id: string; total_sec: number }>>(
-        `SELECT p.user_id, SUM(pv.watch_sec) as total_sec FROM post_views pv JOIN posts p ON p.id = pv.post_id WHERE pv.viewer_id = ? GROUP BY p.user_id`,
-        currentUserId
-      );
-      for (const w of watchRows) {
-        const secs = Number(w.total_sec) || 0;
-        if (secs > 0) affinityMap.set(w.user_id, (affinityMap.get(w.user_id) || 0) + secs * WEIGHTS.affinityPerWatchSec);
-      }
-    } catch {}
+    for (const w of watchRows) {
+      const secs = Number(w.total_sec) || 0;
+      if (secs > 0) affinityMap.set(w.user_id, (affinityMap.get(w.user_id) || 0) + secs * WEIGHTS.affinityPerWatchSec);
+    }
   }
 
   // FIX 3 (2026-10-15): posts this user already viewed (for seen-suppression on refresh)
@@ -456,7 +541,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
         orderBy: { createdAt: 'desc' },
         skip: fetched,
         take: EXTENSION_CHUNK,
-        include: includeShape,
+        select: candidateSelect,
       });
       if (next.length === 0) {
         exhausted = true;
@@ -513,7 +598,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
         where: contactWhere,
         orderBy: { createdAt: 'desc' },
         take: Math.max(pageEnd + 1, 100),
-        include: includeShape,
+        select: candidateSelect,
       }).catch((err) => {
         // A failed top-up must not crash the feed, but it must not be
         // silent either — record it (counter + structured log, no PII)
@@ -590,7 +675,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
           orderBy: { createdAt: 'desc' },
           skip: scanned,
           take: DEEP_CHUNK,
-          include: includeShape,
+          select: candidateSelect,
         });
         if (chunk.length === 0) break;
         scanned += chunk.length;
@@ -920,7 +1005,13 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     }
   }
 
-  const pagePosts = scored.slice(safeOffset, safeOffset + safeLimit).map((s) => s.post);
+  const rankedPageIds = scored.slice(safeOffset, safeOffset + safeLimit).map((s) => s.post.id);
+  // Hydrate only the final page (<=50) with the full includeShape.
+  const hydrated = rankedPageIds.length
+    ? await prisma.post.findMany({ where: { id: { in: rankedPageIds } }, include: includeShape })
+    : [];
+  const hydratedById = new Map(hydrated.map((p) => [p.id, p]));
+  const pagePosts: any[] = rankedPageIds.map((id) => hydratedById.get(id)).filter(Boolean);
 
   // BOOSTED POSTS (paid promotion): up to 2 posts with a live approved
   // boost are inserted into the page as sponsored slots — positions 1
@@ -1012,7 +1103,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // show this user?).
   const hasMore = scored.length > safeOffset + safeLimit;
   const shareCodeMap = await getShareCodeMap('post', pagePosts.map((p) => p.id));
-  const posts = await Promise.all(pagePosts.map((p) => toPostDTO(p, currentUserId, shareCodeMap)));
+  const posts = await toPostDTOs(pagePosts, currentUserId, shareCodeMap);
   const boostInfo = await getActiveBoostPostInfo(posts.map((p) => p.id)).catch(() => new Map());
   for (const dto of posts) {
     const info = boostInfo.get(dto.id);
@@ -1037,7 +1128,7 @@ export async function getPostsByUsername(username: string, currentUserId?: strin
   }
   const posts = await prisma.post.findMany({ where: isOwner ? { userId: user.id } : { userId: user.id, visibility: 'public' }, orderBy: [{ pinnedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }], include: includeShape });
   const shareCodeMap = await getShareCodeMap('post', posts.map((p) => p.id));
-  const dtos = await Promise.all(posts.map((p) => toPostDTO(p, currentUserId, shareCodeMap)));
+  const dtos = await toPostDTOs(posts, currentUserId, shareCodeMap);
   const boostInfo = await getActiveBoostPostInfo(posts.map((p) => p.id)).catch(() => new Map());
   for (const dto of dtos) {
     const info = boostInfo.get(dto.id);
@@ -1162,5 +1253,5 @@ export async function getMyFavoritePosts(userId: string) {
   const followingFavs = new Set(followingRows.map((f) => f.followingId));
   const visible = favorites.filter((f) => f.post && (f.post.userId === userId || !(f.post.user as any)?.isPrivate || followingFavs.has(f.post.userId)));
   const shareCodeMap = await getShareCodeMap('post', visible.map((f) => f.post.id));
-  return Promise.all(visible.map((f) => toPostDTO(f.post, userId, shareCodeMap)));
+  return toPostDTOs(visible.map((f) => f.post), userId, shareCodeMap);
 }
