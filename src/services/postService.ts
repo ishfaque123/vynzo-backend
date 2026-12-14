@@ -378,7 +378,7 @@ function recordContactTopUpFailure(err: unknown): void {
   console.error(JSON.stringify({ event: 'contacts_topup_failed', failures: contactTopUpFailures, error: contactTopUpErrorLabel(err) }));
 }
 
-export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
+export async function getFeed(currentUserId?: string, limit = 20, offset = 0, guestSeenIds: string[] = []) {
   // SIGNED-FEED SLOW FIX (2026-12-14): every viewer-context input that
   // does not depend on the candidate pool (following, location,
   // contacts, affinity, seen set) starts NOW, in parallel with the
@@ -474,6 +474,11 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   const contactIds = new Set<string>();
   const affinityMap = new Map<string, number>();
   const seenPostIds = new Set<string>();
+  // GUEST SEEN ROTATION (2026-12-14): seed the seen set from the
+  // guest's locally stored shown ids. Everything downstream (pool
+  // extension, seen factor, SEEN RULE 2, newest-unseen pin) then
+  // rotates the guest first page exactly like a signed-in viewer.
+  if (!currentUserId) for (const id of guestSeenIds) seenPostIds.add(id);
   if (viewerContextPromise) {
     const [followRows, me, contacts, pastLikes, pastComments, watchRows, seenRows] = await viewerContextPromise;
     for (const f of followRows) followingIds.add(f.followingId);
@@ -823,7 +828,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // as even ONE unseen post exists in the window, seen posts are removed.
   // Only when NO unseen post exists at all do we keep the full list, so
   // the feed never goes empty.
-  if (currentUserId && seenPostIds.size > 0) {
+  if (seenPostIds.size > 0) {
     const unseenOnly = scored.filter((x) => !seenPostIds.has(x.post.id));
     if (unseenOnly.length > 0) {
       scored.length = 0;
@@ -875,7 +880,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // SOFT BOOSTS (2026-12-08): the pin is global again — the newest
   // unseen post goes to #1, whatever its author. (The hard tiers made
   // it tier-aware in 2026-12-02; the tiers are gone now.)
-  if (currentUserId) {
+  {
     const newestUnseen = scored
       .filter((x) => x.hoursOld < 3 && !seenPostIds.has(x.post.id))
       .sort((a, b) => a.hoursOld - b.hoursOld)[0];

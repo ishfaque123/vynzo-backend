@@ -89,7 +89,15 @@ export async function getFeedHandler(req: Request, res: Response, next: NextFunc
     const limit = 5;
     const rawOffset = parseInt(String(req.query.offset ?? '0'), 10);
     const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0;
-    const { posts, hasMore } = await getFeed(req.user?.id, limit, offset);
+    // GUEST SEEN ROTATION (2026-12-14): guests send locally stored
+    // shown-post ids (?exclude=id,id) so reload rotates like the
+    // signed-in seen rule. Ignored for signed-in viewers (their
+    // server seen set is authoritative). Capped + charset-checked:
+    // ids are only ever compared against post ids in memory.
+    const guestSeenIds = !req.user && typeof req.query.exclude === 'string'
+      ? req.query.exclude.split(',').filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 200)
+      : [];
+    const { posts, hasMore } = await getFeed(req.user?.id, limit, offset, guestSeenIds);
     sendSuccess(res, { posts, hasMore, nextOffset: offset + posts.length });
   } catch (err) { next(err); }
 }
