@@ -175,6 +175,7 @@ model User {
   strikeBestStreak       Int               @default(0) @map("strike_best_streak")
   strikeTotalClaims      Int               @default(0) @map("strike_total_claims")
   coinTransactions       CoinTransaction[]
+  weeklyTaskClaims       WeeklyTaskClaim[]
   monetizationForced   Boolean           @default(false) @map("monetization_forced")
   videoGenForced       Boolean           @default(false) @map("video_gen_forced")
   usernameChangedAt      DateTime?         @map("username_changed_at")
@@ -1199,6 +1200,25 @@ model CoinTransaction {
 
   @@index([userId, createdAt])
   @@map("coin_transactions")
+}
+
+// Weekly Challenge claim (owner order 2026-12-14): one row per user,
+// week and task. The unique key makes a double claim impossible even
+// under simultaneous taps; weekStart is the Monday 'YYYY-MM-DD' in
+// Asia/Karachi (see weeklyTaskService.ts).
+model WeeklyTaskClaim {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  weekStart String   @db.VarChar(10) @map("week_start")
+  taskKey   String   @db.VarChar(32) @map("task_key")
+  coins     Int
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekStart, taskKey])
+  @@index([userId, weekStart])
+  @@map("weekly_task_claims")
 }
 
 // One row per PayFast hosted-checkout attempt (today: Blue Tick

@@ -48,3 +48,24 @@ export const STRIKE_BOOST_HOURS = 1;
 // string on the user row (strikeLastClaimDay) so the day boundary is
 // exact and never depends on the server's own timezone.
 export const STRIKE_TIMEZONE = 'Asia/Karachi';
+
+// Weekly Challenge tasks (owner order 2026-12-14, corrected same
+// night: WEEKLY challenge, not daily; claim any day once per week).
+// Progress counts from Monday 00:00 to Sunday 24:00 Asia/Karachi and
+// resets every Monday. Each completed task can be claimed on any day
+// of that week, exactly once per week. Targets/rewards decided by
+// owner: follow 50 = 20, like 500 = 25, comment 25 = 25,
+// watch 10 reels = 10, get 10 new followers = 30.
+export interface WeeklyTaskDef {
+  key: string;
+  target: number;
+  coins: number;
+}
+
+export const WEEKLY_TASKS: readonly WeeklyTaskDef[] = [
+  { key: 'follow', target: 50, coins: 20 },
+  { key: 'like', target: 500, coins: 25 },
+  { key: 'comment', target: 25, coins: 25 },
+  { key: 'watch', target: 10, coins: 10 },
+  { key: 'new_followers', target: 10, coins: 30 },
+];

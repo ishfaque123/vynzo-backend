@@ -5,6 +5,8 @@ import {
   getCoinBalanceHandler,
   claimStrikeHandler,
   createCoinsBoostHandler,
+  getWeeklyTasksHandler,
+  claimWeeklyTaskHandler,
 } from '../controllers/strikeController';
 
 // Strike (7-day daily streak) + Coins (owner order 2026-12-04).
@@ -18,5 +20,7 @@ router.get('/status', authMiddleware, getStrikeStatusHandler);
 router.get('/balance', authMiddleware, getCoinBalanceHandler);
 router.post('/claim', authMiddleware, claimStrikeHandler);
 router.post('/boost', authMiddleware, createCoinsBoostHandler);
+router.get('/tasks', authMiddleware, getWeeklyTasksHandler);
+router.post('/tasks/:key/claim', authMiddleware, claimWeeklyTaskHandler);
 
 export default router;

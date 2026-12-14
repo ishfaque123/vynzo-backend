@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { sendSuccess } from '../utils/ApiResponse';
 import { getStrikeStatus, getCoinBalance, claimStrike } from '../services/strikeService';
 import { createCoinsBoost } from '../services/boostService';
+import { getWeeklyTasks, claimWeeklyTask } from '../services/weeklyTaskService';
 
 // Strike (7-day daily streak) + Coins handlers. Thin wrappers over
 // strikeService / boostService.createCoinsBoost — the same pattern as
@@ -34,5 +35,22 @@ export async function createCoinsBoostHandler(req: Request, res: Response, next:
   try {
     const boost = await createCoinsBoost(req.user!.id, req.body ?? {});
     sendSuccess(res, { boost }, 201);
+  } catch (err) { next(err); }
+}
+
+// Weekly Challenge tasks (owner order 2026-12-14): progress resets
+// every Monday (Asia/Karachi); each completed task is claimable on
+// any day of the week, once per week. See weeklyTaskService.
+export async function getWeeklyTasksHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const status = await getWeeklyTasks(req.user!.id);
+    sendSuccess(res, status);
+  } catch (err) { next(err); }
+}
+
+export async function claimWeeklyTaskHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await claimWeeklyTask(req.user!.id, String(req.params.key ?? ''));
+    sendSuccess(res, result);
   } catch (err) { next(err); }
 }
