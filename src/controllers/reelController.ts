@@ -14,7 +14,7 @@ import { REPORT_DETAILS_REQUIRED_MESSAGE } from '../services/moderationService';
 import { env } from '../config/env';
 import { createWatermarkedReelDownload } from '../services/reelDownloadService';
 import { createTrimmedReel, compressVideoForUpload } from '../services/reelTrimService';
-import { extractVideoFrameToR2 } from '../services/videoThumbnailService';
+import { extractVideoFrameToR2, getVideoDurationSec } from '../services/videoThumbnailService';
 import { detectVideoCategory, REEL_CATEGORIES } from '../services/videoCategoryService';
 
 export async function getReelsConfigHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await getReelsConfig()); } catch (err) { next(err); } }
@@ -32,7 +32,7 @@ export async function detectCategoryHandler(req: Request, res: Response, next: N
     sendSuccess(res, { category, categories: REEL_CATEGORIES });
   } catch (err) { next(err); }
 }
-const createReelSchema = z.object({ caption: z.string().max(500).optional(), category: z.string().max(50).optional(), durationSec: z.coerce.number().int().positive(), trimStartSec: z.coerce.number().min(0).optional(), trimEndSec: z.coerce.number().positive().optional(), filter: z.enum(['normal', 'warm', 'cool', 'bw', 'vintage', 'vivid', 'beauty']).optional(), textOverlay: z.string().max(100).optional(), textPosition: z.enum(['top', 'middle', 'bottom']).optional(), speed: z.enum(['0.5', '1', '1.5', '2']).optional(), letterbox: z.string().optional(), flip: z.string().optional(), rotate: z.string().optional(), crop: z.enum(['square', 'portrait']).optional() });
+const createReelSchema = z.object({ caption: z.string().max(500).optional(), category: z.string().max(50).optional(), durationSec: z.coerce.number().int().positive().optional(), trimStartSec: z.coerce.number().min(0).optional(), trimEndSec: z.coerce.number().positive().optional(), filter: z.enum(['normal', 'warm', 'cool', 'bw', 'vintage', 'vivid', 'beauty']).optional(), textOverlay: z.string().max(100).optional(), textPosition: z.enum(['top', 'middle', 'bottom']).optional(), speed: z.enum(['0.5', '1', '1.5', '2']).optional(), letterbox: z.string().optional(), flip: z.string().optional(), rotate: z.string().optional(), crop: z.enum(['square', 'portrait']).optional() });
 export async function createReelHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const files = req.files as { video?: Express.Multer.File[]; cover?: Express.Multer.File[] } | undefined;
@@ -40,7 +40,10 @@ export async function createReelHandler(req: Request, res: Response, next: NextF
     const coverFile = files?.cover?.[0];
     if (!videoFile) throw new ApiError(400, 'NO_VIDEO', 'Please select a video to upload.');
     if (coverFile && coverFile.size > 10 * 1024 * 1024) throw new ApiError(400, 'COVER_TOO_LARGE', 'Cover image must be smaller than 10MB.');
-    const { caption, category, durationSec, trimStartSec = 0, trimEndSec, filter, textOverlay, textPosition, speed, letterbox, flip, rotate, crop } = createReelSchema.parse(req.body);
+    const { caption, category, durationSec: clientDurationSec, trimStartSec = 0, trimEndSec, filter, textOverlay, textPosition, speed, letterbox, flip, rotate, crop } = createReelSchema.parse(req.body);
+    const probedDuration = await getVideoDurationSec(videoFile.path);
+    const durationSec = Math.round(probedDuration || clientDurationSec || 0);
+    if (!durationSec) throw new ApiError(400, 'INVALID_VIDEO', 'Could not read this video. Please choose another video.');
     if (durationSec > env.reelMaxDurationSec) throw new ApiError(400, 'INVALID_DURATION', `Reel duration must be between 1 and ${env.reelMaxDurationSec} seconds.`);
     if (trimEndSec != null && trimEndSec <= trimStartSec) throw new ApiError(400, 'INVALID_TRIM', 'Trim end must be after trim start.');
     if (trimEndSec != null && trimEndSec - trimStartSec < 1) throw new ApiError(400, 'INVALID_TRIM', 'Trimmed reel must be at least 1 second long.');

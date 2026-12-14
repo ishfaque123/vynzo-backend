@@ -73,7 +73,7 @@ export async function createTrimmedReel(
     const filterId = opts.filter || filter;
     const vf = filterId && FILTER_FFMPEG[filterId] ? FILTER_FFMPEG[filterId] : null;
 
-    const vfChain: string[] = [];
+    const vfChain: string[] = ['zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p'];
     if (vf) vfChain.push(vf);
 
     // Text overlay
@@ -136,6 +136,8 @@ export async function createTrimmedReel(
       '-map', '0:v:0',
       '-map', '0:a?',
       '-c:v', 'libx264',
+      '-pix_fmt', 'yuv420p',
+      '-profile:v', 'high',
       '-preset', 'veryfast',
       '-crf', '23',
       '-c:a', 'aac',
@@ -164,8 +166,10 @@ async function encodeCompressedVideo(inputPath: string, outputPath: string, crf:
   const args = [
     '-y',
     '-i', inputPath,
-    '-vf', 'scale=-2:min(720\\,ih)',
+    '-vf', 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,scale=-2:min(720\\,ih),format=yuv420p',
     '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p',
+    '-profile:v', 'high',
     '-preset', 'fast',
     '-crf', String(crf),
     '-c:a', 'aac',
@@ -173,9 +177,17 @@ async function encodeCompressedVideo(inputPath: string, outputPath: string, crf:
     '-movflags', '+faststart',
     outputPath,
   ];
-  await execFileAsync('ffmpeg', args, { maxBuffer: 8 * 1024 * 1024, timeout: 120000 });
+  try { await execFileAsync('ffmpeg', args, { maxBuffer: 8 * 1024 * 1024, timeout: 300000 }); }
+  catch { const fallback=args.map(a=>a.includes('zscale=')?'scale=-2:min(720\\,ih),format=yuv420p':a); await execFileAsync('ffmpeg', fallback, { maxBuffer: 8 * 1024 * 1024, timeout: 300000 }); }
 }
 
+async function needsCompatibilityTranscode(inputPath: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', ['-hide_banner','-loglevel','error','-select_streams','v:0','-show_entries','stream=codec_name,pix_fmt,color_transfer,color_primaries','-of','json',inputPath], { maxBuffer: 1024*1024 });
+    const stream = JSON.parse(String(stdout))?.streams?.[0] || {};
+    return stream.codec_name !== 'h264' || stream.pix_fmt !== 'yuv420p' || ['smpte2084','arib-std-b67'].includes(stream.color_transfer) || stream.color_primaries === 'bt2020';
+  } catch { return true; }
+}
 export async function compressVideoForUpload(inputPath: string): Promise<string> {
   // EVERY video is compressed on upload (user-ordered 2026-10-20) — the old
   // "only if larger than 15MB" rule let 5-14MB reels through untouched.
@@ -183,6 +195,7 @@ export async function compressVideoForUpload(inputPath: string): Promise<string>
   try {
     const { stat, unlink, rename } = await import('fs/promises');
     const inStats = await stat(inputPath);
+    const forceTranscode = await needsCompatibilityTranscode(inputPath);
     await encodeCompressedVideo(inputPath, outputPath, 28);
     let outStats = await stat(outputPath);
     // BIG-VIDEO SMART SQUEEZE (user-ordered 2026-10-20): a video that arrived
@@ -208,7 +221,7 @@ export async function compressVideoForUpload(inputPath: string): Promise<string>
     // Safety: compression must never make a file HEAVIER. A few clips are
     // already smaller than the re-encode — keep the original for those and
     // discard the larger compressed copy.
-    if (outStats.size >= inStats.size) {
+    if (!forceTranscode && outStats.size >= inStats.size) {
       await unlink(outputPath).catch(() => {});
       return inputPath;
     }

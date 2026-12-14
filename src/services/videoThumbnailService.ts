@@ -47,7 +47,7 @@ export async function extractVideoFrameToR2(videoPath: string, atSec: number, r2
         '-ss', String(Math.max(0, atSec)),
         '-i', videoPath,
         '-vframes', '1',
-        '-vf', 'scale=540:-1',
+        '-vf', 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,scale=540:-2,format=yuvj420p',
         '-q:v', '4',
         outPath,
       ],
