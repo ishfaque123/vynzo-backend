@@ -189,6 +189,24 @@ const candidateSelect = {
   _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
 } as const;
 
+// SIGNED-FEED SLOW FIX (2026-12-14): deep scans (pool extension,
+// contact top-up, country pool) can walk up to ~7000 rows for a heavy
+// viewer, and every scanned row used to pay the _count joins even
+// though almost all scanned rows are discarded (seen / foreign).
+// Scans now read this light shape and only the accepted unseen rows
+// are hydrated with candidateSelect in one query.
+const candidateScanSelect = {
+  id: true,
+  userId: true,
+  createdAt: true,
+  user: { select: { country: true, city: true, province: true, isVerified: true } },
+} as const;
+
+async function hydrateCandidates(ids: string[]) {
+  if (!ids.length) return [];
+  return prisma.post.findMany({ where: { id: { in: ids } }, select: candidateSelect }).catch(() => []);
+}
+
 // AI author ids change rarely; cache 60s instead of a query per feed load.
 let aiIdsCache: { at: number; ids: Set<string> } | null = null;
 async function getAiUserIds(): Promise<Set<string>> {
@@ -361,6 +379,26 @@ function recordContactTopUpFailure(err: unknown): void {
 }
 
 export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
+  // SIGNED-FEED SLOW FIX (2026-12-14): every viewer-context input that
+  // does not depend on the candidate pool (following, location,
+  // contacts, affinity, seen set) starts NOW, in parallel with the
+  // hidden/blocked + candidate queries below. They used to run as
+  // five sequential round trips after the candidate fetch, which is
+  // why signed-in feed was far slower than guest feed.
+  const viewerContextPromise = currentUserId
+    ? Promise.all([
+        prisma.follow.findMany({ where: { followerId: currentUserId }, select: { followingId: true } }).catch(() => [] as Array<{ followingId: string }>),
+        prisma.user.findUnique({ where: { id: currentUserId }, select: { country: true, city: true, province: true } }).catch(() => null),
+        prisma.userContact.findMany({ where: { ownerId: currentUserId }, select: { contactUserId: true } }).catch(() => [] as Array<{ contactUserId: string }>),
+        prisma.like.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => [] as Array<{ post: { userId: string } }>),
+        prisma.comment.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => [] as Array<{ post: { userId: string } | null }>),
+        prisma.$queryRawUnsafe<Array<{ user_id: string; total_sec: number }>>(
+          `SELECT p.user_id, SUM(pv.watch_sec) as total_sec FROM post_views pv JOIN posts p ON p.id = pv.post_id WHERE pv.viewer_id = ? AND pv.created_at >= DATE_SUB(NOW(), INTERVAL 90 DAY) GROUP BY p.user_id`,
+          currentUserId
+        ).catch(() => [] as Array<{ user_id: string; total_sec: number }>),
+        prisma.postView.findMany({ where: { viewerId: currentUserId }, select: { postId: true }, orderBy: { createdAt: 'desc' }, take: 5000 }).catch(() => [] as Array<{ postId: string }>),
+      ])
+    : null;
   const [hiddenPostIds, blockedRows] = currentUserId
     ? await Promise.all([
         prisma.hiddenPost.findMany({ where: { userId: currentUserId }, select: { postId: true } }),
@@ -385,9 +423,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // posts in the window to fill the local section below.
   const poolSize = safeOffset + safeLimit + 300;
 
-  const followingIds = currentUserId
-    ? new Set((await prisma.follow.findMany({ where: { followerId: currentUserId }, select: { followingId: true } })).map((f) => f.followingId))
-    : new Set<string>();
+  const followingIds = new Set<string>();
 
   // FIX (2026-10-23): private-account exclusion now lives IN the query
   // (author-relation filter) instead of an in-memory filter applied AFTER
@@ -437,26 +473,14 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // Set for O(1) checks in the scoring loop. Guests have no contacts.
   const contactIds = new Set<string>();
   const affinityMap = new Map<string, number>();
-  if (currentUserId) {
-    const me = await prisma.user.findUnique({ where: { id: currentUserId }, select: { country: true, city: true, province: true } });
+  const seenPostIds = new Set<string>();
+  if (viewerContextPromise) {
+    const [followRows, me, contacts, pastLikes, pastComments, watchRows, seenRows] = await viewerContextPromise;
+    for (const f of followRows) followingIds.add(f.followingId);
     currentUserCountry = normalizeCountry(me?.country) ?? null;
     currentUserCity = me?.city ?? null;
     currentUserProvince = me?.province ?? null;
-    try {
-      const contacts = await prisma.userContact.findMany({ where: { ownerId: currentUserId }, select: { contactUserId: true } });
-      for (const c of contacts) contactIds.add(c.contactUserId);
-    } catch {}
-    // Affinity: likes + comments + watch time in parallel (was 3
-    // sequential round trips). Watch affinity bounded to 90 days —
-    // the boost caps at 100 anyway, all-time sums only cost scan time.
-    const [pastLikes, pastComments, watchRows] = await Promise.all([
-      prisma.like.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []),
-      prisma.comment.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => []),
-      prisma.$queryRawUnsafe<Array<{ user_id: string; total_sec: number }>>(
-        `SELECT p.user_id, SUM(pv.watch_sec) as total_sec FROM post_views pv JOIN posts p ON p.id = pv.post_id WHERE pv.viewer_id = ? AND pv.created_at >= DATE_SUB(NOW(), INTERVAL 90 DAY) GROUP BY p.user_id`,
-        currentUserId
-      ).catch(() => [] as Array<{ user_id: string; total_sec: number }>),
-    ]);
+    for (const c of contacts) contactIds.add(c.contactUserId);
     for (const l of pastLikes) affinityMap.set(l.post.userId, (affinityMap.get(l.post.userId) || 0) + WEIGHTS.affinityPerPastLike);
     for (const cm of pastComments) {
       if (cm.post?.userId) affinityMap.set(cm.post.userId, (affinityMap.get(cm.post.userId) || 0) + WEIGHTS.affinityPerComment);
@@ -465,6 +489,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
       const secs = Number(w.total_sec) || 0;
       if (secs > 0) affinityMap.set(w.user_id, (affinityMap.get(w.user_id) || 0) + secs * WEIGHTS.affinityPerWatchSec);
     }
+    for (const r of seenRows) seenPostIds.add(r.postId);
   }
 
   // FIX 3 (2026-10-15): posts this user already viewed (for seen-suppression on refresh)
@@ -484,19 +509,6 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // never-empty fallback in SEEN RULE 2 below is unchanged for the
   // case where nothing unseen remains. (The reels feed already loads
   // its full seen set with no cap; see getReelFeed in reelService.ts.)
-  const seenPostIds = new Set<string>();
-  if (currentUserId) {
-    try {
-      const seenRows = await prisma.postView.findMany({
-        where: { viewerId: currentUserId },
-        select: { postId: true },
-        orderBy: { createdAt: 'desc' },
-        take: 5000,
-      });
-      for (const r of seenRows) seenPostIds.add(r.postId);
-    } catch {}
-  }
-
   // FEED STALL FIX (2026-11-11): extend the pool into older posts when the
   // unseen list inside the current window cannot fill the requested page.
   // CONFIRMED LIVE 2026-11-11 12:25-12:29 PKT (@Fazeela): the feed loaded
@@ -526,8 +538,9 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
     const pageEnd = safeOffset + safeLimit;
     const EXTENSION_CHUNK = 500;
     const MAX_EXTENSION_ROUNDS = 6; // safety cap: at most +3000 older posts
+    const acceptedIds: string[] = [];
     const countUnseen = () => {
-      let n = 0;
+      let n = acceptedIds.length;
       for (const p of candidatePosts) if (!seenPostIds.has(p.id)) n++;
       return n;
     };
@@ -541,7 +554,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
         orderBy: { createdAt: 'desc' },
         skip: fetched,
         take: EXTENSION_CHUNK,
-        select: candidateSelect,
+        select: candidateScanSelect,
       });
       if (next.length === 0) {
         exhausted = true;
@@ -550,13 +563,18 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
       for (const p of next) {
         if (!fetchedIds.has(p.id)) {
           fetchedIds.add(p.id);
-          candidatePosts.push(p);
+          // Seen rows from the extension are dropped by SEEN RULE 2
+          // whenever any unseen post exists; only unseen rows need
+          // the _count hydration. The never-empty fallback still has
+          // the initial pool.
+          if (!seenPostIds.has(p.id)) acceptedIds.push(p.id);
         }
       }
       fetched += next.length;
       if (next.length < EXTENSION_CHUNK) exhausted = true;
       rounds++;
     }
+    if (acceptedIds.length) candidatePosts.push(...await hydrateCandidates(acceptedIds));
   }
 
 
@@ -598,7 +616,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
         where: contactWhere,
         orderBy: { createdAt: 'desc' },
         take: Math.max(pageEnd + 1, 100),
-        select: candidateSelect,
+        select: candidateScanSelect,
       }).catch((err) => {
         // A failed top-up must not crash the feed, but it must not be
         // silent either — record it (counter + structured log, no PII)
@@ -607,12 +625,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
         return [];
       });
       const haveContactIds = new Set(candidatePosts.map((p) => p.id));
-      for (const p of contactPosts) {
-        if (!haveContactIds.has(p.id)) {
-          haveContactIds.add(p.id);
-          candidatePosts.push(p);
-        }
-      }
+      const acceptedContactIds = contactPosts
+        .filter((p) => !haveContactIds.has(p.id) && !seenPostIds.has(p.id))
+        .map((p) => p.id);
+      if (acceptedContactIds.length) candidatePosts.push(...await hydrateCandidates(acceptedContactIds));
     }
   }
 
@@ -653,8 +669,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
   // contact abroad still surfaces through this scan too.
   if (currentUserCountry) {
     const pageEnd = safeOffset + safeLimit;
+    const acceptedDeepIds: string[] = [];
+    let acceptedSameCountry = 0;
     const countSameCountryUnseen = () => {
-      let n = 0;
+      let n = acceptedSameCountry;
       for (const p of candidatePosts) {
         if (!seenPostIds.has(p.id) && currentUserCountry && isSameCountry(currentUserCountry, (p.user as any)?.country)) n++;
       }
@@ -675,19 +693,21 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0) {
           orderBy: { createdAt: 'desc' },
           skip: scanned,
           take: DEEP_CHUNK,
-          select: candidateSelect,
+          select: candidateScanSelect,
         });
         if (chunk.length === 0) break;
         scanned += chunk.length;
         for (const p of chunk) {
-          if (!haveIds.has(p.id) && (contactIds.has(p.userId) || (currentUserCountry && isSameCountry(currentUserCountry, (p.user as any)?.country)))) {
+          if (!haveIds.has(p.id) && !seenPostIds.has(p.id) && (contactIds.has(p.userId) || (currentUserCountry && isSameCountry(currentUserCountry, (p.user as any)?.country)))) {
             haveIds.add(p.id);
-            candidatePosts.push(p);
+            acceptedDeepIds.push(p.id);
+            if (currentUserCountry && isSameCountry(currentUserCountry, (p.user as any)?.country)) acceptedSameCountry++;
           }
         }
         if (chunk.length < DEEP_CHUNK) deepExhausted = true;
         rounds++;
       }
+      if (acceptedDeepIds.length) candidatePosts.push(...await hydrateCandidates(acceptedDeepIds));
     }
   }
 

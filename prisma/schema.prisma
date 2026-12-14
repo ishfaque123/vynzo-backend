@@ -336,6 +336,7 @@ model Post {
 
   @@index([userId])
   @@index([createdAt])
+  @@index([visibility, createdAt], name: "posts_visibility_created_idx")
   @@map("posts")
 }
 
@@ -363,6 +364,7 @@ model Like {
 
   @@unique([userId, postId])
   @@index([postId])
+  @@index([userId, createdAt], name: "likes_user_created_idx")
   @@map("likes")
 }
 
@@ -385,6 +387,7 @@ model Comment {
 
   @@index([postId])
   @@index([parentCommentId])
+  @@index([userId, createdAt], name: "comments_user_created_idx")
   @@map("comments")
 }
 
@@ -1005,6 +1008,7 @@ model PostView {
   @@unique([postId, viewerId])
   @@index([postId])
   @@index([viewerId])
+  @@index([viewerId, createdAt], name: "post_views_viewer_created_idx")
   @@map("post_views")
 }
 

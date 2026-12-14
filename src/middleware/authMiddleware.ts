@@ -24,13 +24,13 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
     // that created them. If that session was remotely logged out, the
     // session row is gone — reject the token even though it hasn't expired.
     if (payload.accountSessionId) {
-      const session = await prisma.accountSession.findUnique({ where: { id: payload.accountSessionId } });
+      const session = await prisma.accountSession.findUnique({ where: { id: payload.accountSessionId }, select: { id: true } });
       if (!session) {
         throw new ApiError(401, 'SESSION_REVOKED', 'This session has been logged out.');
       }
     }
 
-    const user = await prisma.user.findUnique({ where: { id: payload.userId } });
+    const user = await prisma.user.findUnique({ where: { id: payload.userId }, select: { id: true, role: true, accountStatus: true, lastLoginDate: true, loginStreak: true } });
 
     if (!user || user.accountStatus !== 'active') {
       // Suspended-account gate (2026-12-01): a suspended user gets a

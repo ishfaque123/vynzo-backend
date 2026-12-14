@@ -8,7 +8,7 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
     if (!token) return next();
 
     const payload = verifyToken(token);
-    const user = await prisma.user.findUnique({ where: { id: payload.userId } });
+    const user = await prisma.user.findUnique({ where: { id: payload.userId }, select: { id: true, role: true, accountStatus: true } });
     if (user && user.accountStatus === 'active') {
       req.user = { id: user.id, role: user.role };
     }
