@@ -122,7 +122,7 @@ async function computeProgress(
   end: Date,
   aiIds: string[],
 ): Promise<Record<string, number>> {
-  const excludedAuthors = [userId, ...aiIds];
+  const excludedAuthors = [userId]; // AI-authored content still counts for a real user's action
   const range = { gte: start, lt: end };
 
   const [follow, postLikes, reelLikes, postComments, reelComments, reelViews, newFollowers] =
@@ -140,7 +140,6 @@ async function computeProgress(
         where: {
           userId,
           createdAt: range,
-          parentCommentId: null,
           post: { userId: { notIn: excludedAuthors } },
         },
         select: { postId: true, content: true },
@@ -149,7 +148,6 @@ async function computeProgress(
         where: {
           userId,
           createdAt: range,
-          parentCommentId: null,
           reel: { userId: { notIn: excludedAuthors } },
         },
         select: { reelId: true, content: true },
@@ -164,9 +162,8 @@ async function computeProgress(
           followingId: userId,
           createdAt: range,
           followerId: { notIn: aiIds },
-          // Accounts created in the same week do not count
-          // (fake-account farming); the follow must also still exist.
-          follower: { createdAt: { lt: start } },
+          // New accounts count too; AI followers remain excluded and
+          // the follow must still exist.
         },
       }),
     ]);
