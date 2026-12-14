@@ -51,6 +51,129 @@ function localCheck(content: string): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Promotion ranking demotion (owner order 2026-12-14)
+// ---------------------------------------------------------------------------
+// Posts/reels whose main purpose is promoting ANOTHER platform or app
+// (Telegram / Instagram / Facebook / WhatsApp channels, third-party apps)
+// or an investment / earning scheme must not get high Feed/Reels ranking.
+// This is a RANKING factor only: nothing is deleted, hidden or blocked —
+// the post stays on the profile, in search and at its direct link, it
+// just scores lower in Feed/Reels. Normal business promotion (own shop,
+// price, order, delivery) must NOT be demoted by mistake, so business
+// signals guard the platform-link rules below. Scam/investment signals
+// are never guarded: a "shop" that promises daily profit is a scheme.
+//
+// Returns a multiplier for the ranking score:
+//   1    normal content (incl. normal business promotion)
+//   0.85 other-platform link inside a long, substantive post, no CTA
+//   0.75 mild third-party promotion (platform mention + call to action)
+//   0.65 other-platform link with no business context
+//   0.6  third-party site/app link + register/download call
+//   0.55 other-platform link + explicit join/follow/download call
+//   0.15 investment / earning-scheme promotion (strong demotion)
+// Third-party platform promotion is only MILDLY demoted (owner rule,
+// Claude false-positive advice 2026-12-14): a creator sharing their
+// other-platform link still ranks, just below equivalent native posts.
+// Only investment/scam promotion is strongly demoted. False-positive
+// guards: scam-awareness/news/education posts that warn about schemes
+// (instead of promoting them), local business/services, community and
+// job posts, and mere platform mentions with no link/CTA are protected.
+const PROMO_PLATFORM_LINK_RE =
+  /(?:https?:\/\/)?(?:www\.|m\.)?(?:t\.me|telegram\.me|instagram\.com|facebook\.com|fb\.watch|fb\.com|wa\.me|whatsapp\.com|tiktok\.com|snapchat\.com|discord\.gg|youtube\.com\/(?:@|channel\/|c\/)|x\.com|twitter\.com)\b|tg:\/\/|play\.google\.com\/store\/apps\/details\?id=(?!com\.frianzo\.app\b)/i;
+const PROMO_PLATFORM_MENTION_RE =
+  /\b(?:telegram|instagram|insta\s?id|facebook|fb\s?page|whatsapp\s?(?:channel|group)|tiktok\s?id|snapchat)\b/i;
+const PROMO_CTA_RE =
+  /\b(?:join|follow|subscribe|visit|check\s?out|link\s?in\s?bio|download|install|register|sign\s?up|signup|dm\s?me|message\s?me|click\s?(?:the\s?)?link|join\s?karo|follow\s?karo|subscribe\s?karo|channel\s?join|group\s?join)\b/i;
+const PROMO_SCAM_STRONG_RE =
+  /(?:double\s?(?:your\s?)?money|guaranteed\s?(?:profit|income|return)|100%\s?profit|daily\s?(?:profit|earning|income)|earn\s?(?:money\s?)?(?:daily|online)|online\s?earning|ghar\s?baithe\s?kama|paisa\s?kama|rozana\s?kama|investment\s?plan|invest\s?(?:and|&)\s?earn|deposit\s?bonus|sign\s?up\s?bonus|signup\s?bonus|referral\s?bonus|withdraw(?:al)?\s?proof|payment\s?proof|trading\s?signals?|forex\s?signals?|crypto\s?profit|usdt\s?earning|color\s?trading|aviator\s?(?:game|hack|signal)|betting|casino|mlm\b|network\s?marketing\s?earning|task\s?(?:complete|kar)\w*\s?kama)/i;
+const PROMO_MONEY_WORDS: RegExp[] = [
+  /\binvest(?:ment|ing)?\b/i, /\bprofit\b/i, /\bearn(?:ing|s)?\b/i,
+  /\bdeposit\b/i, /\bwithdraw(?:al)?\b/i, /\btrading\b/i, /\bforex\b/i,
+  /\bcrypto\b/i, /\busdt\b/i, /\bbinance\b/i, /\breferral\b/i,
+  /\bbonus\b/i, /\bincome\b/i, /\bkama(?:o|ye|ein|na)\b/i, /\bpaisa\b/i,
+];
+const PROMO_BUSINESS_GUARD_RE =
+  /\b(?:shop|store|restaurant|menu|price|order|delivery|sale|discount|available|booking|repair|service|biryani|burger|pizza|clothes|shoes|mobile\s?shop|clinic|doctor|salon|tailor|mechanic|plumber|electrician|tuition|academy|school|admission|bakery|grocery|pharmacy|photography|printing|hotel|transport|charity|donation|blood|missing|janaza|masjid|hiring|vacancy|naukri|salary)\b|\brs\.?\s?\d/i;
+const PROMO_EXTERNAL_LINK_RE = /https?:\/\/\S+|www\.\S+\.\S+/i;
+// Scam-awareness / news / education context: warning ABOUT a scheme is
+// not promoting it. Only protects when there is no positive promotion
+// call (join/download/register...) pushing the reader into it.
+const PROMO_AWARENESS_RE =
+  /\b(?:scam|fraud|dhoka|beware|alert|warning|bacho|bachao|bach\s?ke|mat\s?join|join\s?mat|don'?t\s?join|do\s?not\s?join|news|khabar|awareness|guide|tutorial|explained|seekho|learn|risk\s?warning|not\s?financial\s?advice|fake\s?app|fraud\s?app)\b/i;
+// Positive promotion calls (stronger than a bare visit/check-out/dm).
+const PROMO_STRONG_CTA_RE =
+  /\b(?:join|follow|subscribe|download|install|register|sign\s?up|signup|link\s?in\s?bio|click\s?(?:the\s?)?link|join\s?karo|follow\s?karo|subscribe\s?karo|download\s?karo|channel\s?join|group\s?join)\b/i;
+
+export function promotionDemotionFactor(rawText: string | null | undefined): number {
+  if (!rawText) return 1;
+  // Frianzo's own links are never promotion of another platform.
+  const text = rawText
+    .replace(/https?:\/\/(www\.)?frianzo\.online[^\s]*/gi, ' ')
+    .replace(/https?:\/\/play\.google\.com\/store\/apps\/details\?id=com\.frianzo\.app[^\s]*/gi, ' ');
+  if (!text.trim()) return 1;
+
+  const platformLink = PROMO_PLATFORM_LINK_RE.test(text);
+  const platformMention = PROMO_PLATFORM_MENTION_RE.test(text);
+  // Negated calls ("join mat karo", "mat download karo") are warnings,
+  // not promotion — strip them before CTA detection.
+  const ctaText = text
+    .replace(/\b(?:join|follow|subscribe|download|install|register)\s+(?:mat|na|nahi)\b/gi, ' ')
+    .replace(/\b(?:mat|na)\s+(?:join|follow|subscribe|download|install|register)\b/gi, ' ');
+  const cta = PROMO_CTA_RE.test(ctaText);
+  const strongCta = PROMO_STRONG_CTA_RE.test(ctaText);
+  const awareness = PROMO_AWARENESS_RE.test(text);
+  // Business guard reads words only: URLs contain words like "store"
+  // (play.google.com/store/...) that must not trigger the guard.
+  const business = PROMO_BUSINESS_GUARD_RE.test(text.replace(/\S+\.\S+/g, ' '));
+  const moneyCount = PROMO_MONEY_WORDS.filter((re) => re.test(text)).length;
+  // A long, substantive post that merely references an other-platform
+  // link (article, story, discussion) is not mainly promotion.
+  const substantive = text.trim().split(/\s+/).length >= 40;
+
+  // Warning about a scheme / reporting news / teaching with risk
+  // context is protected, unless it also pushes a join/download/
+  // register call (a promotion dressed as a warning still demotes).
+  if (awareness && !strongCta) return 1;
+
+  // Investment / earning schemes: strongest demotion, business guard
+  // does not apply (a scheme dressed as a shop is still a scheme).
+  if (PROMO_SCAM_STRONG_RE.test(text)) return 0.15;
+  // Money-word counting alone can hit honest business copy ("bonus",
+  // "deposit", "profit" in a shop post) and finance news/education, so
+  // business-guarded and awareness-context posts are only demoted by
+  // the strong scheme phrases above.
+  if (!business && !awareness && moneyCount >= 2 && (platformLink || cta || PROMO_EXTERNAL_LINK_RE.test(text))) return 0.15;
+  if (!business && !awareness && moneyCount >= 3) return 0.15;
+
+  // Normal business / local service / community promotion is protected
+  // from here on. A mere platform mention with no link and no call to
+  // action ("Facebook down hai") is discussion, never demoted.
+  if (business) return 1;
+
+  // Third-party platform promotion: mild demotion only.
+  if (platformLink && cta) return 0.55;
+  if (platformLink) return substantive ? 0.85 : 0.65;
+  if (platformMention && cta) return 0.75;
+  // Third-party site/app promotion without a named platform.
+  if (PROMO_EXTERNAL_LINK_RE.test(text) && /\b(?:join|register|sign\s?up|signup|download|install)\b/i.test(text)) return 0.6;
+  return 1;
+}
+
+// A followed author gets a 0.85 floor ONLY for the mild categories
+// (platform link alone 0.65, mention + CTA 0.75, substantive post
+// 0.85): the viewer chose to follow them, so a passing reference to
+// another platform should barely demote. Explicit platform promotion
+// with a strong call to action (0.55) and third-party signup/download
+// promotion (0.6) keep their full demotion even from followed authors,
+// and investment/scam promotion (0.15) is never floored.
+export function followedPromotionFactor(rawFactor: number, followed: boolean): number {
+  if (!followed) return rawFactor;
+  return rawFactor === 0.65 || rawFactor === 0.75 || rawFactor === 0.85
+    ? Math.max(rawFactor, 0.85)
+    : rawFactor;
+}
+
 async function aiCheck(content: string): Promise<ToxicityResult> {
   if (!CF_ACCOUNT_ID || !CF_AI_TOKEN) {
     console.warn('[moderation] Cloudflare AI not configured, skipping AI check');

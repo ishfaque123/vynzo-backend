@@ -4,7 +4,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { getFriendStatus } from './followService';
 import { isEitherBlocked } from './blockService';
 import { createNotification } from './notificationService';
-import { moderatePost, assertMonthlyReportAllowance } from './moderationService';
+import { moderatePost, assertMonthlyReportAllowance, promotionDemotionFactor, followedPromotionFactor } from './moderationService';
 import { awardAchievement } from './achievementService';
 import { isSameCountry, normalizeCountry } from '../utils/country';
 import { thumbUrlForUrl, mediumUrlForUrl } from './imageCompressService';
@@ -185,6 +185,10 @@ const candidateSelect = {
   id: true,
   userId: true,
   createdAt: true,
+  // Promotion demotion (2026-12-14): ranking reads the post text (and a
+  // shared original's text) to detect other-platform / scheme promotion.
+  content: true,
+  originalPost: { select: { content: true } },
   user: { select: { country: true, city: true, province: true, isVerified: true } },
   _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
 } as const;
@@ -793,6 +797,21 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     // REAL USER BOOST: non-AI authors get +150 so real users' posts rank first
     const realUserBoost = !aiUserIds.has(post.userId) ? REAL_USER_BOOST : 0;
     const baseScore = recencyScore + engagementScore + locationBoost + followingBonus + affinityBoost + verifiedBoost + realUserBoost;
+    // PROMOTION DEMOTION (owner order 2026-12-14): other-platform /
+    // investment-scheme promotion ranks low. Ranking only — the post is
+    // never deleted or hidden. The author's own post is exempt so they
+    // still see it normally. Normal business promotion scores factor 1.
+    // A followed author's mild-category promotion (0.65/0.75/0.85) is
+    // floored at 0.85 (the viewer chose to follow them); explicit
+    // platform CTA promotion (0.55/0.6) and scam promotion (0.15)
+    // keep their full demotion.
+    const rawPromoFactor = post.userId === currentUserId
+      ? 1
+      : Math.min(
+          promotionDemotionFactor((post as any).content),
+          promotionDemotionFactor((post as any).originalPost?.content)
+        );
+    const promoFactor = followedPromotionFactor(rawPromoFactor, followingIds.has(post.userId));
     // FIX 3 (2026-10-15): seen posts sink on first-page refresh (IG-style), plus a small
     // FIX 3 (2026-10-15, strengthened 2026-10-17): seen posts sink HARD on first-page
     // refresh (IG-style). User complained 2026-10-17: "wahi old boring same posts".
@@ -813,7 +832,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     // alone, and contacts/city/state/country only add the small
     // boosts above. Affinity, engagement and following can now lift a
     // post above a contact post, which the tier wall never allowed.
-    return { post, hoursOld, score: baseScore * seenFactor };
+    return { post, hoursOld, promoFactor, score: baseScore * seenFactor * promoFactor };
   });
 
   scored.sort((a, b) => b.score - a.score);
@@ -862,7 +881,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     for (let s = 0; s < need && s < slots.length; s++) {
       const slot = slots[s];
       if (scored[slot] === undefined) break;
-      const idx = scored.findIndex((x) => beyondTop5.has(x.post.id) && x.hoursOld < 3 && !pickedIds.has(x.post.id));
+      const idx = scored.findIndex((x) => beyondTop5.has(x.post.id) && x.hoursOld < 3 && x.promoFactor >= 0.5 && !pickedIds.has(x.post.id));
       if (idx === -1) continue;
       const [item] = scored.splice(idx, 1);
       scored.splice(slot, 0, item);
@@ -883,7 +902,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   // it tier-aware in 2026-12-02; the tiers are gone now.)
   {
     const newestUnseen = scored
-      .filter((x) => x.hoursOld < 3 && !seenPostIds.has(x.post.id))
+      .filter((x) => x.hoursOld < 3 && x.promoFactor >= 0.5 && !seenPostIds.has(x.post.id))
       .sort((a, b) => a.hoursOld - b.hoursOld)[0];
     if (newestUnseen) {
       const idx = scored.indexOf(newestUnseen);
@@ -944,7 +963,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
         let bestIdx = -1;
         let bestHours = Infinity;
         scored.forEach((x, i) => {
-          if (!beyondTop5.has(x.post.id) || !followingIds.has(x.post.userId) || pickedIds.has(x.post.id)) return;
+          if (!beyondTop5.has(x.post.id) || !followingIds.has(x.post.userId) || x.promoFactor < 0.5 || pickedIds.has(x.post.id)) return;
           if (x.hoursOld < bestHours) { bestHours = x.hoursOld; bestIdx = i; }
         });
         if (bestIdx === -1) continue;

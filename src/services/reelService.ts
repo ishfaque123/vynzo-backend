@@ -8,7 +8,7 @@ import { isEitherBlocked } from './blockService';
 import { createNotification } from './notificationService';
 import { awardAchievement } from './achievementService';
 import { isSameCountry, normalizeCountry } from '../utils/country';
-import { moderateReel } from './moderationService';
+import { moderateReel, promotionDemotionFactor, followedPromotionFactor } from './moderationService';
 import { getShareEventCounts } from './shareService';
 import { getActiveBoostReelIds, getActiveBoostReelInfo, boostButtonFor, getStaleViewedReelIds, getViewerBoostAffinities, orderBoostIdsForViewer } from './boostService';
 
@@ -750,7 +750,16 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // the 15 points now; 48 matches FRESH_REEL_HOURS below.
     if (viewedReelIds.includes(r.id) && ageHours >= 48) score -= 15;
 
-    return { reel: r, score, tier: tierOf(r.userId, r.user) };
+    // PROMOTION DEMOTION (owner order 2026-12-14): caption promoting
+    // another platform/app or an investment scheme ranks low. Ranking
+    // only — never deleted/hidden. Own reel exempt; normal business
+    // promotion scores factor 1. A followed creator's mild-category
+    // promotion (0.65/0.75/0.85) is floored at 0.85; explicit platform
+    // CTA promotion (0.55/0.6) and scam promotion (0.15) keep their
+    // full demotion.
+    const rawPromoFactor = isMine ? 1 : promotionDemotionFactor(r.caption);
+    const promoFactor = followedPromotionFactor(rawPromoFactor, followingSet.has(r.userId));
+    return { reel: r, score: score > 0 ? score * promoFactor : score, promoFactor, tier: tierOf(r.userId, r.user) };
   });
 
   // Sort For You by BLENDED score (owner-ordered 2026-11-02, C1 fix):
@@ -777,7 +786,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   if (!isFollowingFeed) {
     const popularityOf = (x: (typeof scored)[number]) => rankingViewsOf(x.reel.id) + rankingLikesOf(x.reel);
     const blendedOf = (x: (typeof scored)[number]) =>
-      x.score + Math.min(50, 25 * Math.log10(1 + popularityOf(x)));
+      x.score + Math.min(50, 25 * Math.log10(1 + popularityOf(x))) * x.promoFactor;
     scored.sort((a, b) => {
       const byBlended = blendedOf(b) - blendedOf(a);
       if (Math.abs(byBlended) > 0.01) return byBlended;
@@ -820,6 +829,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     {
       const nowMs = Date.now();
       const isFresh = (s: typeof scored[number]) =>
+        s.promoFactor >= 0.5 &&
         (nowMs - new Date(s.reel.createdAt).getTime()) / 3600000 < 48;
       const freshInTop10 = scored.slice(0, 10).filter(isFresh).length;
       const need = Math.max(0, 3 - freshInTop10);
@@ -1028,6 +1038,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     {
       const nowMs = Date.now();
       const isDiscovery = (x: (typeof scored)[number]) =>
+        x.promoFactor >= 0.5 &&
         !seenReelIds.has(x.reel.id) &&
         (nowMs - new Date(x.reel.createdAt).getTime()) / 3600000 < 48 &&
         popularityExclCreatorOf(x) <= 5;
@@ -1190,7 +1201,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             .filter((r) => (!r.user?.isPrivate || followingSet.has(r.userId)) && (currentUserId || isReelVisibleToGuest(r)));
           if (ordered.length > 0) {
             boostedReelIds = new Set(ordered.map((r) => r.id));
-            const wrapped = ordered.map((reel) => ({ reel, score: 0, tier: tierOf(reel.userId, reel.user) }));
+            const wrapped = ordered.map((reel) => ({ reel, score: 0, promoFactor: 1, tier: tierOf(reel.userId, reel.user) }));
             // Insert the later slot first so the first slot keeps its
             // index. First page: indexes 0 and 2; later pages: 1 and 4.
             const firstIdx = pageIndex === 0 ? 0 : 1;
