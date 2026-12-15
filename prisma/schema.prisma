@@ -20,6 +20,7 @@ enum PostVisibility {
 
 enum ReactionType {
   like
+  dislike
   love
   haha
   wow

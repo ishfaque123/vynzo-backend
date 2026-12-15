@@ -26,7 +26,9 @@ async function toCommentDTO(comment: any, currentUserId?: string): Promise<any> 
     createdAt: comment.createdAt,
     author: toAuthorDTO(comment.user),
     friendStatus,
-    reactionCount: comment.reactions?.length ?? 0,
+    reactionCount: (comment.reactions ?? []).filter((r: any) => r.type !== 'dislike').length,
+    likeCount: (comment.reactions ?? []).filter((r: any) => r.type !== 'dislike').length,
+    dislikeCount: (comment.reactions ?? []).filter((r: any) => r.type === 'dislike').length,
     myReaction: myReaction ? myReaction.type : null,
     taggedUsers: comment.tags?.map((t: any) => toAuthorDTO(t.user)) ?? [],
     replies: comment.replies ? await Promise.all(comment.replies.map((r: any) => toCommentDTO(r, currentUserId))) : [],
@@ -282,7 +284,7 @@ export async function setCommentReaction(userId: string, commentId: string, type
   const comment = await prisma.comment.findUnique({ where: { id: commentId } });
   if (!comment) throw new ApiError(404, 'COMMENT_NOT_FOUND', 'Comment not found.');
 
-  let result: { reaction: string | null; reactionCount: number; shouldNotify: boolean } | null = null;
+  let result: { reaction: string | null; reactionCount: number; likeCount: number; dislikeCount: number; shouldNotify: boolean } | null = null;
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -293,8 +295,9 @@ export async function setCommentReaction(userId: string, commentId: string, type
 
         if (existing && existing.type === type) {
           await tx.commentReaction.delete({ where: { id: existing.id } });
-          const count = await tx.commentReaction.count({ where: { commentId } });
-          return { reaction: null, reactionCount: count, shouldNotify: false };
+          const likeCount = await tx.commentReaction.count({ where: { commentId, type: { not: 'dislike' as any } } });
+          const dislikeCount = await tx.commentReaction.count({ where: { commentId, type: 'dislike' as any } });
+          return { reaction: null, reactionCount: likeCount, likeCount, dislikeCount, shouldNotify: false };
         }
 
         await tx.commentReaction.upsert({
@@ -303,8 +306,10 @@ export async function setCommentReaction(userId: string, commentId: string, type
           create: { userId, commentId, type: type as any },
         });
 
-        const count = await tx.commentReaction.count({ where: { commentId } });
-        return { reaction: type, reactionCount: count, shouldNotify: !existing };
+        const likeCount = await tx.commentReaction.count({ where: { commentId, type: { not: 'dislike' as any } } });
+        const dislikeCount = await tx.commentReaction.count({ where: { commentId, type: 'dislike' as any } });
+        // Dislike never notifies the comment author.
+        return { reaction: type, reactionCount: likeCount, likeCount, dislikeCount, shouldNotify: !existing && type !== 'dislike' };
       }, {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
       });
@@ -332,6 +337,8 @@ export async function setCommentReaction(userId: string, commentId: string, type
   return {
     reaction: result.reaction,
     reactionCount: result.reactionCount,
+    likeCount: result.likeCount,
+    dislikeCount: result.dislikeCount,
   };
 }
 

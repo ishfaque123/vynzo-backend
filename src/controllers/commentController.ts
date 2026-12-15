@@ -51,7 +51,7 @@ export async function deleteCommentHandler(req: Request, res: Response, next: Ne
   } catch (err) { next(err); }
 }
 
-const reactionSchema = z.object({ type: z.enum(['like', 'love', 'haha', 'wow', 'sad', 'angry']) });
+const reactionSchema = z.object({ type: z.enum(['like', 'dislike', 'love', 'haha', 'wow', 'sad', 'angry']) });
 
 export async function setCommentReactionHandler(req: Request, res: Response, next: NextFunction) {
   try {
