@@ -48,45 +48,158 @@ export function getContactSalt(userId: string): string {
 
 type SuggestionUser = {
   id: string;
+  username: string | null;
   displayName: string | null;
   profilePictureUrl: string | null;
+  coverPhotoUrl: string | null;
   isPrivate: boolean;
+  isVerified: boolean;
   createdAt: Date;
 };
 
 const suggestionSelect = {
   id: true,
+  username: true,
   displayName: true,
   profilePictureUrl: true,
+  coverPhotoUrl: true,
   isPrivate: true,
+  isVerified: true,
   createdAt: true,
 } as const;
+
+export type SuggestionReason =
+  | 'contact'
+  | 'referral'
+  | 'referral_network'
+  | 'mutual'
+  | 'follows_you'
+  | 'same_city'
+  | 'same_province'
+  | 'same_country'
+  | 'suggested';
+
+export type RankedSuggestion = SuggestionUser & {
+  reason: SuggestionReason;
+  reasonLabel: string;
+  mutualCount: number;
+  score: number;
+};
+
+const REASON_LABELS: Record<SuggestionReason, string> = {
+  contact: 'In your contacts',
+  referral: 'Connected by referral',
+  referral_network: 'Joined through your network',
+  mutual: 'Mutual friends',
+  follows_you: 'Follows you',
+  same_city: 'Same city',
+  same_province: 'Same province',
+  same_country: 'Same country',
+  suggested: 'Suggested for you',
+};
+
+const REASON_SCORE: Record<SuggestionReason, number> = {
+  contact: 1000,
+  referral: 900,
+  same_city: 800,
+  referral_network: 700,
+  mutual: 600,
+  follows_you: 500,
+  same_province: 200,
+  same_country: 100,
+  suggested: 10,
+};
+
+// Pure ranking used by the Feed section and unit tests. A person keeps
+// every signal found for them, but the strongest signal decides the
+// visible reason. Mutual count only breaks ties inside the mutual tier,
+// so a weak location match can never outrank a contact or referral.
+export function rankSuggestionCandidates(
+  candidates: Array<{
+    user: SuggestionUser;
+    reasons: SuggestionReason[];
+    mutualCount?: number;
+  }>,
+): RankedSuggestion[] {
+  const byId = new Map<string, { user: SuggestionUser; reasons: Set<SuggestionReason>; mutualCount: number }>();
+  for (const candidate of candidates) {
+    const existing = byId.get(candidate.user.id);
+    if (existing) {
+      candidate.reasons.forEach((reason) => existing.reasons.add(reason));
+      existing.mutualCount = Math.max(existing.mutualCount, candidate.mutualCount ?? 0);
+    } else {
+      byId.set(candidate.user.id, {
+        user: candidate.user,
+        reasons: new Set(candidate.reasons),
+        mutualCount: candidate.mutualCount ?? 0,
+      });
+    }
+  }
+  return [...byId.values()]
+    .map(({ user, reasons, mutualCount }) => {
+      const reason = [...reasons].sort((a, b) => REASON_SCORE[b] - REASON_SCORE[a])[0] ?? 'suggested';
+      const score = REASON_SCORE[reason]
+        + Math.min(mutualCount, 20) * 5
+        + (user.profilePictureUrl ? 20 : 0)
+        + (user.isVerified ? 5 : 0);
+      return {
+        ...user,
+        reason,
+        reasonLabel: reason === 'mutual' && mutualCount > 0
+          ? `${mutualCount} mutual friend${mutualCount === 1 ? '' : 's'}`
+          : REASON_LABELS[reason],
+        mutualCount,
+        score,
+      };
+    })
+    .sort((a, b) => b.score - a.score || b.createdAt.getTime() - a.createdAt.getTime());
+}
 
 // Everyone who must never appear in a suggestion list: the user
 // themselves, everyone they already follow, and everyone blocked in
 // either direction.
 async function loadExcludedIds(userId: string): Promise<Set<string>> {
-  const [followingRows, blockRows] = await Promise.all([
+  const [followingRows, blockRows, requestRows, aiRows] = await Promise.all([
     prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
     prisma.block.findMany({
       where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
       select: { blockerId: true, blockedId: true },
     }),
+    prisma.friendRequest.findMany({
+      where: {
+        status: 'pending',
+        OR: [{ senderId: userId }, { receiverId: userId }],
+      },
+      select: { senderId: true, receiverId: true },
+    }),
+    // AI accounts must never be presented as people the user may know.
+    prisma.aIAgent.findMany({ where: { userId: { not: null } }, select: { userId: true } }),
   ]);
   const excluded = new Set<string>([userId]);
   for (const row of followingRows) excluded.add(row.followingId);
   for (const row of blockRows) {
     excluded.add(row.blockerId === userId ? row.blockedId : row.blockerId);
   }
+  for (const row of requestRows) {
+    excluded.add(row.senderId === userId ? row.receiverId : row.senderId);
+  }
+  for (const row of aiRows) if (row.userId) excluded.add(row.userId);
   return excluded;
 }
 
-function toSuggestionUser(user: SuggestionUser) {
+function toSuggestionUser(user: RankedSuggestion) {
   return {
     id: user.id,
+    username: user.username,
     displayName: user.displayName,
     profilePictureUrl: user.profilePictureUrl,
+    coverPhotoUrl: user.coverPhotoUrl,
     isPrivate: user.isPrivate,
+    isVerified: user.isVerified,
+    reason: user.reason,
+    reasonLabel: user.reasonLabel,
+    mutualCount: user.mutualCount,
+    mutualFriends: (user as RankedSuggestion & { mutualFriends?: unknown[] }).mutualFriends ?? [],
   };
 }
 
@@ -124,12 +237,13 @@ export function orderSuggestions(tiers: SuggestionUser[][]): SuggestionUser[] {
   return merged;
 }
 
-// The mixed friend-suggestion list: contacts first, then same city, same
-// province (state), same country, then world (nearby countries first,
-// then the rest). Users with a profile photo come before users without
-// one inside each tier. Suspended and deactivated accounts, the user
-// themselves, already-followed users and blocked users are excluded. No
-// source is ever labelled on the card.
+// People-you-may-know ranking. Strong identity signals come first:
+// saved contacts, direct referral links, people in the same referral
+// network, mutual friends and followers. Location is only a fallback.
+// Guests never reach this service (the route requires auth). Self,
+// already-followed people, pending friend requests, blocked people in
+// either direction, AI accounts, suspended and deactivated accounts are
+// excluded before ranking.
 export async function getFriendSuggestions(
   userId: string,
   page = 1,
@@ -148,30 +262,95 @@ export async function getFriendSuggestions(
   const excludedList = [...excluded];
   const baseWhere = { accountStatus: 'active' as const, id: { notIn: excludedList } };
 
-  // 1. Contacts: the matched IDs come from the server-side store written
-  // by POST /api/suggestions/contacts — the client never supplies IDs,
-  // so a forged list cannot push arbitrary accounts to the top.
-  // The exclusion is an explicit AND: spreading baseWhere and then
-  // adding a second `id` key would silently overwrite the notIn list.
-  const contactIds = getContactMatches(userId);
-  const contactUsers: SuggestionUser[] = [];
-  if (contactIds.length > 0) {
+  const [followingRows, followerRows, savedContacts, referralRows] = await Promise.all([
+    prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
+    prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }),
+    prisma.userContact.findMany({ where: { ownerId: userId }, select: { contactUserId: true } }),
+    prisma.referral.findMany({
+      where: { OR: [{ referrerId: userId }, { referredUserId: userId }] },
+      select: { referrerId: true, referredUserId: true },
+    }),
+  ]);
+  const followingIds = followingRows.map((row) => row.followingId);
+  const followerIds = followerRows.map((row) => row.followerId);
+
+  const contactIds = [...new Set([
+    ...getContactMatches(userId),
+    ...savedContacts.map((row) => row.contactUserId),
+  ])].filter((id) => !excluded.has(id));
+
+  const directReferralIds = new Set<string>();
+  const myReferralIds: string[] = [];
+  let myReferrerId: string | null = null;
+  for (const row of referralRows) {
+    if (row.referrerId === userId) {
+      directReferralIds.add(row.referredUserId);
+      myReferralIds.push(row.referredUserId);
+    }
+    if (row.referredUserId === userId) {
+      directReferralIds.add(row.referrerId);
+      myReferrerId = row.referrerId;
+    }
+  }
+
+  const [siblingRows, networkRows, mutualGroups] = await Promise.all([
+    myReferrerId
+      ? prisma.referral.findMany({
+          where: { referrerId: myReferrerId, referredUserId: { not: userId } },
+          select: { referredUserId: true },
+          take: SOURCE_CANDIDATE_CAP,
+        })
+      : Promise.resolve([]),
+    myReferralIds.length > 0
+      ? prisma.referral.findMany({
+          where: { referrerId: { in: myReferralIds } },
+          select: { referredUserId: true },
+          take: SOURCE_CANDIDATE_CAP,
+        })
+      : Promise.resolve([]),
+    followingIds.length > 0
+      ? prisma.follow.groupBy({
+          by: ['followingId'],
+          where: {
+            followerId: { in: followingIds },
+            followingId: { notIn: excludedList },
+          },
+          _count: { followingId: true },
+          orderBy: { _count: { followingId: 'desc' } },
+          take: SOURCE_CANDIDATE_CAP,
+        })
+      : Promise.resolve([]),
+  ]);
+  const referralNetworkIds = [...new Set([
+    ...siblingRows.map((row) => row.referredUserId),
+    ...networkRows.map((row) => row.referredUserId),
+  ])].filter((id) => !excluded.has(id) && !directReferralIds.has(id));
+  const mutualCountById = new Map(
+    mutualGroups.map((row) => [row.followingId, row._count.followingId]),
+  );
+
+  async function usersByIds(ids: string[]): Promise<SuggestionUser[]> {
+    const clean = [...new Set(ids)].filter((id) => !excluded.has(id));
+    if (clean.length === 0) return [];
     const rows = await prisma.user.findMany({
       where: {
         accountStatus: 'active',
-        AND: [{ id: { in: contactIds } }, { id: { notIn: excludedList } }],
+        AND: [{ id: { in: clean } }, { id: { notIn: excludedList } }],
       },
       select: suggestionSelect,
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
-    for (const id of contactIds) {
-      const row = byId.get(id);
-      if (row) contactUsers.push(row);
-    }
+    return clean.map((id) => byId.get(id)).filter((row): row is SuggestionUser => !!row);
   }
 
-  // City names collide across countries, so a city match always requires
-  // the same country too (when the user's country is known).
+  const [contactUsers, referralUsers, networkUsers, mutualUsers, followerUsers] = await Promise.all([
+    usersByIds(contactIds),
+    usersByIds([...directReferralIds]),
+    usersByIds(referralNetworkIds),
+    usersByIds([...mutualCountById.keys()]),
+    usersByIds(followerIds),
+  ]);
+
   const cityUsers: SuggestionUser[] = me.city
     ? await prisma.user.findMany({
         where: { ...baseWhere, city: me.city, ...(me.country ? { country: me.country } : {}) },
@@ -180,7 +359,6 @@ export async function getFriendSuggestions(
         select: suggestionSelect,
       })
     : [];
-
   const provinceUsers: SuggestionUser[] = me.province
     ? await prisma.user.findMany({
         where: { ...baseWhere, province: me.province, ...(me.country ? { country: me.country } : {}) },
@@ -189,7 +367,6 @@ export async function getFriendSuggestions(
         select: suggestionSelect,
       })
     : [];
-
   const countryUsers: SuggestionUser[] = me.country
     ? await prisma.user.findMany({
         where: { ...baseWhere, country: me.country },
@@ -199,8 +376,6 @@ export async function getFriendSuggestions(
       })
     : [];
 
-  // World: same-region countries first, then the rest of the world
-  // (including users with no country set — they belong to no region).
   const region = regionOf(me.country);
   const regionCodes = countriesInRegion(region).filter((code) => code !== me.country);
   const worldNearUsers: SuggestionUser[] = regionCodes.length > 0
@@ -211,7 +386,6 @@ export async function getFriendSuggestions(
         select: suggestionSelect,
       })
     : [];
-
   const worldRestCountries = [...regionCodes, ...(me.country ? [me.country] : [])];
   const worldRestUsers: SuggestionUser[] = me.country
     ? await prisma.user.findMany({
@@ -230,16 +404,55 @@ export async function getFriendSuggestions(
         select: suggestionSelect,
       });
 
-  // Merge the tiers in priority order. orderSuggestions applies
-  // photo-first inside each tier, so contacts keep their priority over
-  // city/province/country/world while photo users still come first
-  // within every tier.
-  const ordered = orderSuggestions([contactUsers, cityUsers, provinceUsers, countryUsers, worldNearUsers, worldRestUsers]);
+  const candidates: Array<{ user: SuggestionUser; reasons: SuggestionReason[]; mutualCount?: number }> = [];
+  const add = (users: SuggestionUser[], reason: SuggestionReason) => {
+    for (const user of users) {
+      candidates.push({ user, reasons: [reason], mutualCount: mutualCountById.get(user.id) ?? 0 });
+    }
+  };
+  add(contactUsers, 'contact');
+  add(referralUsers, 'referral');
+  add(networkUsers, 'referral_network');
+  add(mutualUsers, 'mutual');
+  add(followerUsers, 'follows_you');
+  add(cityUsers, 'same_city');
+  add(provinceUsers, 'same_province');
+  add(countryUsers, 'same_country');
+  add(worldNearUsers, 'suggested');
+  add(worldRestUsers, 'suggested');
 
+  const ordered = rankSuggestionCandidates(candidates);
   const total = ordered.length;
   const start = (safePage - 1) * safeLimit;
   const pageUsers = ordered.slice(start, start + safeLimit);
-  return { users: pageUsers.map(toSuggestionUser), pagination: pagination(safePage, total, safeLimit) };
+
+  // Mutual-friend avatars only for the returned page, never the whole
+  // candidate pool. These are people the viewer already follows.
+  const mutualPreview = new Map<string, Array<{ id: string; displayName: string | null; profilePictureUrl: string | null }>>();
+  const pageIdsWithMutuals = pageUsers.filter((user) => user.mutualCount > 0).map((user) => user.id);
+  if (followingIds.length > 0 && pageIdsWithMutuals.length > 0) {
+    const rows = await prisma.follow.findMany({
+      where: { followerId: { in: followingIds }, followingId: { in: pageIdsWithMutuals } },
+      select: {
+        followingId: true,
+        follower: { select: { id: true, displayName: true, profilePictureUrl: true } },
+      },
+      take: pageIdsWithMutuals.length * 3,
+    });
+    for (const row of rows) {
+      const list = mutualPreview.get(row.followingId) ?? [];
+      if (list.length < 3) list.push(row.follower);
+      mutualPreview.set(row.followingId, list);
+    }
+  }
+
+  return {
+    users: pageUsers.map((user) => toSuggestionUser({
+      ...user,
+      mutualFriends: mutualPreview.get(user.id) ?? [],
+    } as RankedSuggestion)),
+    pagination: pagination(safePage, total, safeLimit),
+  };
 }
 
 // CONTACT PERSISTENCE MONITORING + SERIALIZATION (2026-12-02, ChatGPT
@@ -328,7 +541,7 @@ export async function matchContacts(userId: string, hashes: string[]) {
 
   const users = await prisma.user.findMany({
     where: { accountStatus: 'active', phone: { not: null }, id: { not: { in: [...excluded] } } },
-    select: { id: true, displayName: true, profilePictureUrl: true, isPrivate: true, phone: true },
+    select: { id: true, username: true, displayName: true, profilePictureUrl: true, coverPhotoUrl: true, isPrivate: true, isVerified: true, phone: true },
   });
 
   const matched = [];
@@ -339,9 +552,16 @@ export async function matchContacts(userId: string, hashes: string[]) {
       if (wanted.has(contactHash(salt, normalized))) {
         matched.push({
           id: user.id,
+          username: user.username,
           displayName: user.displayName,
           profilePictureUrl: user.profilePictureUrl,
+          coverPhotoUrl: user.coverPhotoUrl,
           isPrivate: user.isPrivate,
+          isVerified: user.isVerified,
+          reason: 'contact' as const,
+          reasonLabel: 'In your contacts',
+          mutualCount: 0,
+          mutualFriends: [],
         });
         break;
       }

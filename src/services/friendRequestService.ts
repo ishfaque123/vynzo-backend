@@ -7,8 +7,8 @@ import { checkFollowerMilestones } from './achievementService';
 import { lockUserRowsForFriendCheck } from './friendLimitLock';
 
 // Friend requests (2026-12-02, owner order, Facebook-style): a real
-// request/accept system for private accounts. Tapping "Add Friend" on
-// a private account sends a request; the receiver accepts or declines
+// request/accept system. Tapping "Add Friend" sends a request for both
+// public and private accounts; the receiver accepts or declines
 // it on the Friend Requests page. Only on accept are the two follows
 // created (mutual friends) — a pending request never follows anyone,
 // so the sender sees none of the private account's content while
@@ -83,13 +83,9 @@ export async function sendRequest(senderId: string, receiverId: string): Promise
   });
   if (alreadyFollowing) throw new ApiError(400, 'ALREADY_FOLLOWING', 'You already follow this user.');
 
-  // Friend requests are only for PRIVATE accounts — a public account
-  // is followed directly. The frontend already branches on isPrivate,
-  // but the API must not let a modified client create an invalid
-  // request (and its notification) for a public account.
-  if (!receiver.isPrivate) {
-    throw new ApiError(400, 'INVALID_ACTION', 'This account is public. You can follow them directly.');
-  }
+  // Owner order 2026-12-15: People-you-may-know "Add friend" always
+  // sends a real friend request, including to public accounts. Follow
+  // remains a separate action on profiles and reels.
 
   const existing = await prisma.friendRequest.findUnique({
     where: { senderId_receiverId: { senderId, receiverId } },
