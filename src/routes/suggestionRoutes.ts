@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authMiddleware } from '../middleware/authMiddleware';
 import { suggestionContactLimiter } from '../middleware/rateLimiter';
-import { getFriendSuggestionsHandler, getContactSaltHandler, matchContactsHandler } from '../controllers/suggestionController';
+import { getFriendSuggestionsHandler, getContactSaltHandler, matchContactsHandler, getContactPrivacyHandler, updateContactPrivacyHandler } from '../controllers/suggestionController';
 
 const router = Router();
 
@@ -17,5 +17,9 @@ router.get('/contacts/salt', authMiddleware, getContactSaltHandler);
 // never sent, logged or stored. Strictly rate limited: each call can
 // probe up to 1000 hashes.
 router.post('/contacts', authMiddleware, suggestionContactLimiter, matchContactsHandler);
+
+// Contact-discovery privacy: name matching opt-out, email opt-in.
+router.get('/contacts/privacy', authMiddleware, getContactPrivacyHandler);
+router.patch('/contacts/privacy', authMiddleware, updateContactPrivacyHandler);
 
 export default router;

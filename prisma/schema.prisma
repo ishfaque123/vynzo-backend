@@ -160,6 +160,11 @@ model User {
   messageRestrictedUntil DateTime?         @map("message_restricted_until")
   tagPermission          String            @default("everyone") @map("tag_permission")
   showOnlineStatus       Boolean           @default(true) @map("show_online_status")
+  // Contact discovery privacy (2026-12-15): name matching is opt-out
+  // (contactDiscoverable), email matching is opt-in only (findByEmail,
+  // default off) and additionally requires a verified email.
+  contactDiscoverable    Boolean           @default(true) @map("contact_discoverable")
+  findByEmail            Boolean           @default(false) @map("find_by_email")
   isPrivate              Boolean           @default(false) @map("is_private")
   walletBalance          Float             @default(0) @map("wallet_balance")
   // Strike Coins (owner order 2026-12-04): Coins are NOT money — they
@@ -253,6 +258,12 @@ model User {
 
   @@index([username])
   @@index([country])
+  // Contact name matching (2026-12-15): supports display-name lookups /
+  // same-name counting as the user base grows. NOTE: matchContactsV2
+  // still scans active users to compare per-user-salted hashes, which
+  // no index can shortcut; at large scale this needs a stored
+  // normalized-name hash column instead.
+  @@index([displayName])
   @@map("users")
 }
 
@@ -468,6 +479,9 @@ model UserContact {
   id            String   @id @default(cuid())
   ownerId       String   @map("owner_id")
   contactUserId String   @map("contact_user_id")
+  matchType     String   @default("phone") @map("match_type")
+  confidence    String   @default("confirmed")
+  expiresAt     DateTime? @map("expires_at")
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 

@@ -70,6 +70,7 @@ const suggestionSelect = {
 
 export type SuggestionReason =
   | 'contact'
+  | 'contact_name'
   | 'referral'
   | 'referral_network'
   | 'mutual'
@@ -88,6 +89,7 @@ export type RankedSuggestion = SuggestionUser & {
 
 const REASON_LABELS: Record<SuggestionReason, string> = {
   contact: 'In your contacts',
+  contact_name: 'Name matches your contacts',
   referral: 'Connected by referral',
   referral_network: 'Joined through your network',
   mutual: 'Mutual friends',
@@ -100,6 +102,7 @@ const REASON_LABELS: Record<SuggestionReason, string> = {
 
 const REASON_SCORE: Record<SuggestionReason, number> = {
   contact: 1000,
+  contact_name: 850,
   referral: 900,
   same_city: 800,
   referral_network: 700,
@@ -265,7 +268,10 @@ export async function getFriendSuggestions(
   const [followingRows, followerRows, savedContacts, referralRows] = await Promise.all([
     prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
     prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }),
-    prisma.userContact.findMany({ where: { ownerId: userId }, select: { contactUserId: true } }),
+    prisma.userContact.findMany({
+      where: { ownerId: userId, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      select: { contactUserId: true, confidence: true },
+    }),
     prisma.referral.findMany({
       where: { OR: [{ referrerId: userId }, { referredUserId: userId }] },
       select: { referrerId: true, referredUserId: true },
@@ -274,10 +280,14 @@ export async function getFriendSuggestions(
   const followingIds = followingRows.map((row) => row.followingId);
   const followerIds = followerRows.map((row) => row.followerId);
 
-  const contactIds = [...new Set([
+  const confirmedContactIds = new Set([
     ...getContactMatches(userId),
-    ...savedContacts.map((row) => row.contactUserId),
-  ])].filter((id) => !excluded.has(id));
+    ...savedContacts.filter((row) => row.confidence === 'confirmed').map((row) => row.contactUserId),
+  ]);
+  const contactIds = [...confirmedContactIds].filter((id) => !excluded.has(id));
+  const nameContactIds = [...new Set(
+    savedContacts.filter((row) => row.confidence !== 'confirmed').map((row) => row.contactUserId),
+  )].filter((id) => !excluded.has(id) && !confirmedContactIds.has(id));
 
   const directReferralIds = new Set<string>();
   const myReferralIds: string[] = [];
@@ -343,8 +353,9 @@ export async function getFriendSuggestions(
     return clean.map((id) => byId.get(id)).filter((row): row is SuggestionUser => !!row);
   }
 
-  const [contactUsers, referralUsers, networkUsers, mutualUsers, followerUsers] = await Promise.all([
+  const [contactUsers, nameContactUsers, referralUsers, networkUsers, mutualUsers, followerUsers] = await Promise.all([
     usersByIds(contactIds),
+    usersByIds(nameContactIds),
     usersByIds([...directReferralIds]),
     usersByIds(referralNetworkIds),
     usersByIds([...mutualCountById.keys()]),
@@ -411,6 +422,7 @@ export async function getFriendSuggestions(
     }
   };
   add(contactUsers, 'contact');
+  add(nameContactUsers, 'contact_name');
   add(referralUsers, 'referral');
   add(networkUsers, 'referral_network');
   add(mutualUsers, 'mutual');
@@ -490,15 +502,15 @@ function recordContactPersistFailure(err: unknown): void {
   console.error(JSON.stringify({ event: 'contacts_persist_failed', failures: contactPersistFailures, error: contactPersistErrorLabel(err) }));
 }
 const contactPersistChains = new Map<string, Promise<void>>();
-function persistContactsSerialized(ownerId: string, ids: string[]): Promise<void> {
+function persistContactsSerialized(ownerId: string, rows: Array<{ contactUserId: string; matchType: string; confidence: string; expiresAt: Date | null }>): Promise<void> {
   const previous = contactPersistChains.get(ownerId) ?? Promise.resolve();
   const run = previous.catch(() => {}).then(async () => {
     try {
       await prisma.$transaction(async (tx) => {
         await tx.userContact.deleteMany({ where: { ownerId } });
-        if (ids.length > 0) {
+        if (rows.length > 0) {
           await tx.userContact.createMany({
-            data: ids.map((contactUserId) => ({ ownerId, contactUserId })),
+            data: rows.map((row) => ({ ownerId, ...row })),
             skipDuplicates: true,
           });
         }
@@ -582,6 +594,244 @@ export async function matchContacts(userId: string, hashes: string[]) {
   // recordContactPersistFailure) and swallowed. Replacements for one
   // owner are serialized (persistContactsSerialized) so two concurrent
   // syncs cannot land out of order.
-  await persistContactsSerialized(userId, matched.map((user) => user.id));
+  await persistContactsSerialized(userId, matched.map((user) => ({ contactUserId: user.id, matchType: 'phone', confidence: 'confirmed', expiresAt: null })));
   return { users: matched };
+}
+
+
+// ---- Contacts v2: match WITHOUT a phone number (2026-12-15) ----
+// Claude-safe rules, after the owner found contacts matched nobody
+// (signup never collects phone numbers):
+// - Email exact match ONLY when the target opted in (findByEmail,
+//   default off) AND the email is verified (Google sign-in account).
+//   Email is never shown back.
+// - Full-name match ONLY with strong context: at least 2 mutual
+//   friends OR a direct referral link. Name+city alone NEVER matches
+//   (three "Muhammad Ali" in one city — the system cannot know which
+//   one is the saved contact).
+// - Common or duplicate full names are rejected even with context
+//   when more than 3 discoverable users share the name.
+// - One-word names and nicknames ("Ali Bhai") never match.
+// - contactDiscoverable=false removes a user from name matching.
+// Raw names/emails never reach the server: the client sends grouped
+// HMAC hashes (domain-separated), hashes are never logged or stored.
+const GENERIC_NAME_TOKENS = new Set([
+  'mr', 'mrs', 'miss', 'dr', 'sir', 'madam', 'bhai', 'brother', 'friend',
+  'home', 'office', 'shop', 'store', 'mobile', 'phone', 'unknown',
+  'contact', 'customer', 'service', 'services',
+]);
+const COMMON_FULL_NAMES = new Set([
+  'muhammad ali', 'mohammad ali', 'ahmed khan', 'muhammad ahmed',
+  'muhammad khan', 'ali khan', 'usman ali', 'bilal ahmed', 'hassan ali',
+  'fatima noor', 'ayesha khan', 'maryam khan', 'abdullah khan',
+]);
+
+// MUST stay identical to the frontend normalizeContactName.
+export function normalizeContactName(raw: string): string {
+  const tokens = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((token) => token && !GENERIC_NAME_TOKENS.has(token));
+  return tokens.join(' ');
+}
+
+export function contactNameVariants(raw: string): string[] {
+  const name = normalizeContactName(raw);
+  const tokens = name.split(' ').filter(Boolean);
+  if (tokens.length < 2) return [];
+  const variants = new Set<string>([name, [...tokens].sort().join(' ')]);
+  if (tokens.length > 2) variants.add(`${tokens[0]} ${tokens[tokens.length - 1]}`);
+  return [...variants];
+}
+
+// MUST stay identical to the frontend normalizeContactEmail.
+export function normalizeContactEmail(raw: string): string {
+  const email = raw.trim().toLowerCase();
+  const at = email.lastIndexOf('@');
+  if (at < 1 || at === email.length - 1) return '';
+  let local = email.slice(0, at);
+  let domain = email.slice(at + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    domain = 'gmail.com';
+    local = local.split('+')[0].replace(/\./g, '');
+  }
+  return local ? `${local}@${domain}` : '';
+}
+
+export type ContactGroupHashes = {
+  phoneHashes?: string[];
+  emailHashes?: string[];
+  nameHashes?: string[];
+};
+
+// Pure classifier, unit-tested without a database.
+export function classifyNameMatch(input: {
+  normalizedName: string;
+  sameNameCount: number;
+  mutualCount: number;
+  directReferral: boolean;
+}): boolean {
+  if (!input.normalizedName || input.normalizedName.split(' ').length < 2) return false;
+  if (COMMON_FULL_NAMES.has(input.normalizedName)) return false;
+  if (input.sameNameCount > 3) return false;
+  return input.mutualCount >= 2 || input.directReferral;
+}
+
+export async function matchContactsV2(userId: string, contacts: ContactGroupHashes[]) {
+  if (!env.contactMatchSecret) {
+    throw new ApiError(503, 'CONTACT_MATCH_NOT_CONFIGURED', 'Contact matching is not configured.');
+  }
+  if (!Array.isArray(contacts) || contacts.length === 0 || contacts.length > MAX_CONTACT_HASHES) {
+    throw new ApiError(400, 'INVALID_CONTACTS', 'Provide between 1 and 1000 contacts.');
+  }
+  const hexHash = /^[0-9a-f]{64}$/;
+  const phoneWanted = new Set<string>();
+  const emailWanted = new Set<string>();
+  const nameWanted = new Set<string>();
+  for (const group of contacts) {
+    for (const [list, wanted] of [
+      [group?.phoneHashes ?? [], phoneWanted],
+      [group?.emailHashes ?? [], emailWanted],
+      [group?.nameHashes ?? [], nameWanted],
+    ] as const) {
+      if (!Array.isArray(list) || list.length > 6) {
+        throw new ApiError(400, 'INVALID_CONTACTS', 'Each contact may carry at most 6 hashes per kind.');
+      }
+      for (const hash of list) {
+        if (typeof hash !== 'string' || !hexHash.test(hash)) {
+          throw new ApiError(400, 'INVALID_CONTACTS', 'Each hash must be a 64-character lowercase hex string.');
+        }
+        wanted.add(hash);
+      }
+    }
+  }
+
+  const salts = [contactSaltFor(userId), contactSaltFor(userId, -1)];
+  const hashAny = (wanted: Set<string>, value: string) =>
+    salts.some((salt) => wanted.has(contactHash(salt, value)));
+  const excluded = await loadExcludedIds(userId);
+
+  const [users, followingRows, referralRows] = await Promise.all([
+    prisma.user.findMany({
+      where: { accountStatus: 'active', id: { not: { in: [...excluded] } } },
+      select: {
+        id: true, username: true, displayName: true, profilePictureUrl: true,
+        coverPhotoUrl: true, isPrivate: true, isVerified: true, phone: true,
+        email: true, googleId: true, contactDiscoverable: true, findByEmail: true,
+      },
+    }),
+    prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
+    prisma.referral.findMany({
+      where: { OR: [{ referrerId: userId }, { referredUserId: userId }] },
+      select: { referrerId: true, referredUserId: true },
+    }),
+  ]);
+  const followingIds = followingRows.map((row) => row.followingId);
+  const directReferralIds = new Set<string>();
+  for (const row of referralRows) {
+    directReferralIds.add(row.referrerId === userId ? row.referredUserId : row.referrerId);
+  }
+  const mutualGroups = followingIds.length > 0
+    ? await prisma.follow.groupBy({
+        by: ['followingId'],
+        where: { followerId: { in: followingIds } },
+        _count: { followingId: true },
+      })
+    : [];
+  const mutualCountById = new Map(mutualGroups.map((row) => [row.followingId, row._count.followingId]));
+
+  const sameNameCount = new Map<string, number>();
+  for (const user of users) {
+    if (!user.contactDiscoverable || !user.displayName) continue;
+    const name = normalizeContactName(user.displayName);
+    if (name) sameNameCount.set(name, (sameNameCount.get(name) ?? 0) + 1);
+  }
+
+  type MatchedRow = { contactUserId: string; matchType: string; confidence: string; expiresAt: Date | null };
+  const best = new Map<string, MatchedRow & { tier: number }>();
+  const matchedUsers: Array<Record<string, unknown>> = [];
+  const consider = (user: (typeof users)[number], row: MatchedRow, tier: number, reason: string, label: string) => {
+    const existing = best.get(user.id);
+    if (existing && existing.tier >= tier) return;
+    best.set(user.id, { ...row, tier });
+    const entry = {
+      id: user.id, username: user.username, displayName: user.displayName,
+      profilePictureUrl: user.profilePictureUrl, coverPhotoUrl: user.coverPhotoUrl,
+      isPrivate: user.isPrivate, isVerified: user.isVerified,
+      reason, reasonLabel: label,
+      mutualCount: mutualCountById.get(user.id) ?? 0, mutualFriends: [],
+    };
+    const index = matchedUsers.findIndex((item) => item.id === user.id);
+    if (index >= 0) matchedUsers[index] = entry; else matchedUsers.push(entry);
+  };
+
+  for (const user of users) {
+    // Confirmed: saved phone number (existing behaviour).
+    const phone = normalizePhoneNumber(user.phone ?? '');
+    if (phone && hashAny(phoneWanted, phone)) {
+      consider(user, { contactUserId: user.id, matchType: 'phone', confidence: 'confirmed', expiresAt: null }, 3, 'contact', 'In your contacts');
+      continue;
+    }
+    // Confirmed: exact email, opt-in + verified (Google) only.
+    if (user.findByEmail && user.googleId && user.email) {
+      const email = normalizeContactEmail(user.email);
+      if (email && hashAny(emailWanted, `email:v1:${email}`)) {
+        consider(user, { contactUserId: user.id, matchType: 'email', confidence: 'confirmed', expiresAt: null }, 3, 'contact', 'In your contacts');
+        continue;
+      }
+    }
+    // Medium: full name + 2 mutuals or direct referral. Never city alone.
+    if (user.contactDiscoverable && user.displayName) {
+      const name = normalizeContactName(user.displayName);
+      const variants = contactNameVariants(user.displayName);
+      const nameHit = variants.some((variant) => hashAny(nameWanted, `name:v1:${variant}`));
+      if (nameHit && classifyNameMatch({
+        normalizedName: name,
+        sameNameCount: sameNameCount.get(name) ?? 0,
+        mutualCount: mutualCountById.get(user.id) ?? 0,
+        directReferral: directReferralIds.has(user.id),
+      })) {
+        consider(user, {
+          contactUserId: user.id, matchType: 'name_context', confidence: 'medium',
+          expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        }, 2, 'contact_name', 'Name matches your contacts');
+      }
+    }
+  }
+
+  const rows = [...best.values()].map(({ tier: _tier, ...row }) => row);
+  storeContactMatches(userId, rows.filter((row) => row.confidence === 'confirmed').map((row) => row.contactUserId));
+  await persistContactsSerialized(userId, rows);
+  return { users: matchedUsers };
+}
+
+
+export async function getContactPrivacy(userId: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { contactDiscoverable: true, findByEmail: true },
+  });
+  if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+  return user;
+}
+
+export async function updateContactPrivacy(
+  userId: string,
+  input: { contactDiscoverable?: unknown; findByEmail?: unknown },
+) {
+  const data: { contactDiscoverable?: boolean; findByEmail?: boolean } = {};
+  if (typeof input.contactDiscoverable === 'boolean') data.contactDiscoverable = input.contactDiscoverable;
+  if (typeof input.findByEmail === 'boolean') data.findByEmail = input.findByEmail;
+  if (Object.keys(data).length === 0) {
+    throw new ApiError(400, 'INVALID_PRIVACY', 'Provide contactDiscoverable and/or findByEmail as booleans.');
+  }
+  return prisma.user.update({
+    where: { id: userId },
+    data,
+    select: { contactDiscoverable: true, findByEmail: true },
+  });
 }

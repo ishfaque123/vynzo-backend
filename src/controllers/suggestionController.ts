@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { sendSuccess } from '../utils/ApiResponse';
-import { getFriendSuggestions, matchContacts, getContactSalt } from '../services/suggestionService';
+import { getFriendSuggestions, matchContacts, matchContactsV2, getContactSalt, getContactPrivacy, updateContactPrivacy } from '../services/suggestionService';
 
 export async function getFriendSuggestionsHandler(req: Request, res: Response, next: NextFunction) {
   try {
@@ -27,9 +27,29 @@ export async function getContactSaltHandler(req: Request, res: Response, next: N
 
 export async function matchContactsHandler(req: Request, res: Response, next: NextFunction) {
   try {
-    const hashes = Array.isArray(req.body?.hashes) ? req.body.hashes : [];
-    const result = await matchContacts(req.user!.id, hashes);
+    // v2 grouped hashes (name/email/phone per contact); v1 flat phone
+    // hashes from older app versions keep working unchanged.
+    const result = Array.isArray(req.body?.contacts)
+      ? await matchContactsV2(req.user!.id, req.body.contacts)
+      : await matchContacts(req.user!.id, Array.isArray(req.body?.hashes) ? req.body.hashes : []);
     sendSuccess(res, result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+
+export async function getContactPrivacyHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(res, await getContactPrivacy(req.user!.id));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateContactPrivacyHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(res, await updateContactPrivacy(req.user!.id, req.body ?? {}));
   } catch (err) {
     next(err);
   }
