@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import { toPostDTO, includeShape } from './postService';
+import { isStrongSchemeContent } from './moderationService';
 
 /**
  * v5.18 (staged, NOT deployed): free-text search across public posts and
@@ -78,6 +79,7 @@ export async function searchContent(
     });
     matchingPosts = postCandidates.filter(
       (p: any) =>
+        !isStrongSchemeContent(p.content) && !isStrongSchemeContent(p.originalPost?.content) &&
         (p.content || '').toLowerCase().includes(needle) &&
         (!p.user.isPrivate || p.userId === currentUserId || followingIds.has(p.userId))
     );
@@ -106,6 +108,7 @@ export async function searchContent(
     });
     matchingReels = reelCandidates.filter(
       (r: any) =>
+        !isStrongSchemeContent(r.caption) &&
         (r.caption || '').toLowerCase().includes(needle) &&
         (!r.user?.isPrivate || r.userId === currentUserId || followingIds.has(r.userId))
     );

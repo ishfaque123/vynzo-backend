@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import { toPostDTO, includeShape } from './postService';
+import { isStrongSchemeContent } from './moderationService';
 
 // Matches #tag as a standalone hashtag — "#foryou" matches but "#foryou2" does not.
 function tagRegex(tag: string): RegExp {
@@ -73,6 +74,7 @@ export async function getTagContent(
   });
   const matchingPosts = postCandidates.filter(
     (p: any) =>
+      !isStrongSchemeContent(p.content) && !isStrongSchemeContent(p.originalPost?.content) &&
       rx.test(p.content || '') &&
       (!p.user.isPrivate || p.userId === currentUserId || followingIds.has(p.userId))
   );
@@ -95,6 +97,7 @@ export async function getTagContent(
   });
   const matchingReels = reelCandidates.filter(
     (r: any) =>
+      !isStrongSchemeContent(r.caption) &&
       rx.test(r.caption || '') &&
       (!r.user?.isPrivate || r.userId === currentUserId || followingIds.has(r.userId))
   );

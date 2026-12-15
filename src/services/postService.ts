@@ -4,7 +4,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { getFriendStatus } from './followService';
 import { isEitherBlocked } from './blockService';
 import { createNotification } from './notificationService';
-import { moderatePost, assertMonthlyReportAllowance, promotionDemotionFactor, followedPromotionFactor } from './moderationService';
+import { moderatePost, assertMonthlyReportAllowance, promotionDemotionFactor, followedPromotionFactor, isStrongSchemeContent } from './moderationService';
 import { awardAchievement } from './achievementService';
 import { isSameCountry, normalizeCountry } from '../utils/country';
 import { thumbUrlForUrl, mediumUrlForUrl } from './imageCompressService';
@@ -462,6 +462,10 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     orderBy: { createdAt: 'desc' },
     select: candidateSelect,
   });
+  // Strong scheme posts are hidden from everyone, owner included
+  // (2026-12-15). Filter the candidate pool before ranking/pagination.
+  candidatePosts = candidatePosts.filter((p: any) =>
+    !isStrongSchemeContent(p.content) && !isStrongSchemeContent(p.originalPost?.content));
 
   // REAL USER BOOST (user-ordered 2026-10-17): real users' posts get priority
   // over AI-generated content in the feed.
@@ -1208,7 +1212,8 @@ export async function getPostsByUsername(username: string, currentUserId?: strin
     const friendStatus = await getFriendStatus(currentUserId, user.id);
     if (friendStatus !== 'following' && friendStatus !== 'friends') return [];
   }
-  const posts = await prisma.post.findMany({ where: isOwner ? { userId: user.id } : { userId: user.id, visibility: 'public' }, orderBy: [{ pinnedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }], include: includeShape });
+  const allPosts = await prisma.post.findMany({ where: isOwner ? { userId: user.id } : { userId: user.id, visibility: 'public' }, orderBy: [{ pinnedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }], include: includeShape });
+  const posts = allPosts.filter((p: any) => !isStrongSchemeContent(p.content) && !isStrongSchemeContent(p.originalPost?.content));
   const shareCodeMap = await getShareCodeMap('post', posts.map((p) => p.id));
   const dtos = await toPostDTOs(posts, currentUserId, shareCodeMap);
   const boostInfo = await getActiveBoostPostInfo(posts.map((p) => p.id)).catch(() => new Map());
@@ -1241,6 +1246,8 @@ export async function togglePinPost(userId: string, postId: string) {
 export async function getPostById(postId: string, currentUserId?: string) {
   const post = await prisma.post.findUnique({ where: { id: postId }, include: includeShape });
   if (!post) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
+  // Strong scheme: 404 for everyone including the owner (2026-12-15).
+  if (isStrongSchemeContent(post.content) || isStrongSchemeContent((post as any).originalPost?.content)) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
   if (post.user.isPrivate && post.userId !== currentUserId) {
     const friendStatus = await getFriendStatus(currentUserId, post.userId);
     if (friendStatus !== 'following' && friendStatus !== 'friends') throw new ApiError(403, 'PRIVATE_ACCOUNT', 'This account is private.');

@@ -8,7 +8,7 @@ import { isEitherBlocked } from './blockService';
 import { createNotification } from './notificationService';
 import { awardAchievement } from './achievementService';
 import { isSameCountry, normalizeCountry } from '../utils/country';
-import { moderateReel, promotionDemotionFactor, followedPromotionFactor } from './moderationService';
+import { moderateReel, promotionDemotionFactor, followedPromotionFactor, isStrongSchemeContent } from './moderationService';
 import { getShareEventCounts } from './shareService';
 import { getActiveBoostReelIds, getActiveBoostReelInfo, boostButtonFor, getStaleViewedReelIds, getViewerBoostAffinities, orderBoostIdsForViewer } from './boostService';
 
@@ -463,6 +463,8 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     take: candidateLimit,
     select: reelCandidateSelect,
   });
+  // Strong scheme reels hidden from everyone, owner included (2026-12-15).
+  reels = reels.filter((r: any) => !isStrongSchemeContent(r.caption));
 
   // C1: private authors' reels must not leak into For You for strangers.
   // Same rule as getReelById: the author's own reels stay, and a viewer
@@ -1377,6 +1379,7 @@ export async function getReelById(reelId: string, currentUserId: string | null) 
     },
   });
   if (!reel) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+  if (isStrongSchemeContent(reel.caption)) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
   const isMine = reel.userId === currentUserId;
   if (!isMine) {
     if (!currentUserId) {
@@ -1432,7 +1435,7 @@ export async function getPublicReelById(reelId: string) {
     where: { id: reelId },
     include: { user: true },
   });
-  if (!reel || reel.user.isPrivate) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
+  if (!reel || reel.user.isPrivate || isStrongSchemeContent(reel.caption)) throw new ApiError(404, 'REEL_NOT_FOUND', 'Reel not found.');
   return {
     id: reel.id,
     caption: reel.caption,
@@ -1469,7 +1472,8 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
     take: PUBLIC_REELS_POOL_SIZE,
     select: { id: true, createdAt: true, caption: true, thumbnailUrl: true, videoUrl: true, durationSec: true, _count: { select: { likes: true } } },
   });
-  const reelIds = pool.map((r) => r.id);
+  const visiblePool = pool.filter((r) => !isStrongSchemeContent(r.caption));
+  const reelIds = visiblePool.map((r) => r.id);
   const viewCounts = new Map<string, number>();
   if (reelIds.length) {
     try {
@@ -1500,7 +1504,7 @@ export async function getPublicReels(sort: 'top' | 'recent' = 'top', limit = 50,
       }
     } catch {}
   }
-  const ranked = pool.map((r) => ({
+  const ranked = visiblePool.map((r) => ({
     id: r.id,
     createdAt: r.createdAt,
     caption: r.caption,
@@ -1548,7 +1552,7 @@ export async function getReelsByUsername(username: string, currentUserId: string
       if (friendStatus !== 'following' && friendStatus !== 'friends') return [];
     }
   }
-  const reels = await prisma.reel.findMany({
+  const allReels = await prisma.reel.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: 'desc' },
     include: {
@@ -1558,6 +1562,7 @@ export async function getReelsByUsername(username: string, currentUserId: string
       favorites: { where: { userId: currentUserId ?? '' }, select: { id: true } },
     },
   });
+  const reels = allReels.filter((r: any) => !isStrongSchemeContent(r.caption));
   const friendStatus = isOwner ? 'self' : await getFriendStatus(currentUserId ?? undefined, user.id);
   const shareCountMap = await getShareEventCounts('reel', reels.map((r) => r.id));
   // View counts, batched the same way as the reels feed, so profile

@@ -85,8 +85,14 @@ const PROMO_PLATFORM_MENTION_RE =
   /\b(?:telegram|instagram|insta\s?id|facebook|fb\s?page|whatsapp\s?(?:channel|group)|tiktok\s?id|snapchat)\b/i;
 const PROMO_CTA_RE =
   /\b(?:join|follow|subscribe|visit|check\s?out|link\s?in\s?bio|download|install|register|sign\s?up|signup|dm\s?me|message\s?me|click\s?(?:the\s?)?link|join\s?karo|follow\s?karo|subscribe\s?karo|channel\s?join|group\s?join)\b/i;
+// Strong scheme phrases, incl. Roman-Urdu spelling variants and the
+// scheme brands that flooded Frianzo (2026-12-15 AdSense cleanup: the
+// old patterns caught only 20/122 known scheme posts — "Dollars Kumain"
+// and brand-only posts slipped through). Brand names alone are strong:
+// nobody posts Nexifay/MegaAds except to promote the scheme, and the
+// awareness guard above still protects warning posts about them.
 const PROMO_SCAM_STRONG_RE =
-  /(?:double\s?(?:your\s?)?money|guaranteed\s?(?:profit|income|return)|100%\s?profit|daily\s?(?:profit|earning|income)|earn\s?(?:money\s?)?(?:daily|online)|online\s?earning|ghar\s?baithe\s?kama|paisa\s?kama|rozana\s?kama|investment\s?plan|invest\s?(?:and|&)\s?earn|deposit\s?bonus|sign\s?up\s?bonus|signup\s?bonus|referral\s?bonus|withdraw(?:al)?\s?proof|payment\s?proof|trading\s?signals?|forex\s?signals?|crypto\s?profit|usdt\s?earning|color\s?trading|aviator\s?(?:game|hack|signal)|betting|casino|mlm\b|network\s?marketing\s?earning|task\s?(?:complete|kar)\w*\s?kama)/i;
+  /(?:double\s?(?:your\s?)?money|guaranteed\s?(?:profit|income|return)|100%\s?profit|daily\s?(?:profit|earning|income)|earn\s?(?:money\s?)?(?:daily|online)|online\s?earning|ghar\s?(?:baithe|bethy|beth)\w*\s?(?:kama|kumain|kamain)|dollars?\s?(?:kumain|kamain|kamao)|paisa\s?kama|rozana\s?kama|investment\s?plan|invest\s?(?:and|&)\s?earn|deposit\s?bonus|sign\s?up\s?bonus|signup\s?bonus|referral\s?bonus|withdraw(?:al)?\s?(?:proof|received)|withdraw\s?received|payment\s?proof|trading\s?signals?|forex\s?signals?|crypto\s?profit|usdt\s?earning|color\s?trading|aviator\s?(?:game|hack|signal)|betting|casino|mlm\b|network\s?marketing\s?earning|task\s?(?:complete|kar)\w*\s?kama|nexifay|mega\s?ads|sogosocial|friendline|firedrops|drop\s?pk\b|free\s?earning|earning\s?app|earning\s?group|without\s?investment|zero\s?investment|no\s?investment\s?(?:work|earning)|earn\s?(?:unlim\w+\s?)?(?:dollars|rewards)|earn\s?from\s?binance|forex\s?trading\s?(?:vip|group|account)|ads\s?watch\w*\s?(?:kr|kar|karke)?\s?(?:dollars|earning|kumain|kamain)|نیکسیفائے|ارننگ کریں|روزانہ ودڈرال|com\.sogo\.social|com\.friend\.line|frindline|friend\s?line\s?erning|erning\s?app|online\s?(?:real\s?)?work\s?available|free\s?online\s?work|ads\s?earning|no\s?investment|ইনকাম)/i;
 const PROMO_MONEY_WORDS: RegExp[] = [
   /\binvest(?:ment|ing)?\b/i, /\bprofit\b/i, /\bearn(?:ing|s)?\b/i,
   /\bdeposit\b/i, /\bwithdraw(?:al)?\b/i, /\btrading\b/i, /\bforex\b/i,
@@ -136,6 +142,11 @@ export function promotionDemotionFactor(rawText: string | null | undefined): num
   // register call (a promotion dressed as a warning still demotes).
   if (awareness && !strongCta) return 1;
 
+  // Frianzo's own monetization announcements are not a third-party
+  // scheme. Only when no outside platform/link is being pushed — a
+  // scam borrowing the Frianzo name with a Telegram link still counts.
+  if (/\bfrianzo\b/i.test(text) && !platformLink && !PROMO_EXTERNAL_LINK_RE.test(text)) return 1;
+
   // Investment / earning schemes: strongest demotion, business guard
   // does not apply (a scheme dressed as a shop is still a scheme).
   if (PROMO_SCAM_STRONG_RE.test(text)) return 0.15;
@@ -167,6 +178,15 @@ export function promotionDemotionFactor(rawText: string | null | undefined): num
 // with a strong call to action (0.55) and third-party signup/download
 // promotion (0.6) keep their full demotion even from followed authors,
 // and investment/scam promotion (0.15) is never floored.
+// Owner order 2026-12-15 (final): strong scheme content (factor 0.15)
+// is hidden from EVERYONE, including its owner — as if deleted. Mild
+// promotion (0.55-0.85), normal business and scam-awareness content
+// are unaffected. Read paths filter with this; nothing is hard-deleted
+// from the database, so a false positive can be restored by policy.
+export function isStrongSchemeContent(rawText: string | null | undefined): boolean {
+  return promotionDemotionFactor(rawText) === 0.15;
+}
+
 export function followedPromotionFactor(rawFactor: number, followed: boolean): number {
   if (!followed) return rawFactor;
   return rawFactor === 0.65 || rawFactor === 0.75 || rawFactor === 0.85
