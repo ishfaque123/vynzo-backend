@@ -102,7 +102,9 @@ const REASON_LABELS: Record<SuggestionReason, string> = {
 
 const REASON_SCORE: Record<SuggestionReason, number> = {
   contact: 1000,
-  contact_name: 850,
+  // Owner order 2026-12-15: contacts first, then referrals, then city.
+  // A name-matched contact is still a contact, so it outranks referrals.
+  contact_name: 950,
   referral: 900,
   same_city: 800,
   referral_network: 700,
@@ -156,6 +158,99 @@ export function rankSuggestionCandidates(
       };
     })
     .sort((a, b) => b.score - a.score || b.createdAt.getTime() - a.createdAt.getTime());
+}
+
+// ---- Daily Feed six (owner order 2026-12-15) ----
+// Feed shows exactly 6 people as horizontal cards. Every day a NEW
+// set: the same people must not keep coming back day after day.
+// Order: contacts first, then referrals, then same city, then the
+// rest. Inside every group, people WITH a profile photo come first
+// and no-photo people only fill what is left.
+//
+// How "new every day" works without storing anything: each group is
+// walked in a circle starting at a per-user, per-day offset that
+// jumps by the card count (6) every day, so consecutive days take
+// disjoint slices until the group is exhausted and wraps. Same user
+// + same date always gives the same six (refresh-safe); a different
+// user starts at a different offset. If a group has 6 or fewer
+// people, repeats across days are unavoidable — there is nobody
+// else to show. Removed / already-added people are excluded by the
+// caller and skipped during the walk, so the next person backfills
+// without reshuffling the rest of today's set.
+export const DAILY_PEOPLE_COUNT = 6;
+
+// Pakistan time (UTC+5, no daylight saving) date key, so the daily
+// set flips at midnight for the owner, not at 05:00 PKT (UTC).
+export function dailyPeopleDateKey(now = new Date()): string {
+  return new Date(now.getTime() + 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function dailySeed(userId: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < userId.length; i++) {
+    hash ^= userId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function dailyBucket(reason: SuggestionReason): number {
+  if (reason === 'contact' || reason === 'contact_name') return 0;
+  if (reason === 'referral' || reason === 'referral_network') return 1;
+  if (reason === 'same_city') return 2;
+  return 3;
+}
+
+export function selectDailyPeople<T extends { id: string; reason: SuggestionReason; profilePictureUrl?: string | null; mutualCount?: number }>(
+  ranked: T[],
+  userId: string,
+  dateKey: string,
+  count = DAILY_PEOPLE_COUNT,
+  excludeIds: Iterable<string> = [],
+): T[] {
+  const excluded = new Set(excludeIds);
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const dayNumber = Math.floor(Date.UTC(year, (month ?? 1) - 1, day ?? 1) / 86400000);
+  const seed = dailySeed(userId);
+
+  const buckets: T[][] = [[], [], [], []];
+  const seen = new Set<string>();
+  for (const user of ranked) {
+    if (seen.has(user.id)) continue;
+    // Claude adjustment 2026-12-15: same city ALONE never qualifies
+    // for the daily six — a city person needs at least one mutual
+    // friend too. Pure location / no-signal suggestions are also
+    // kept out of the Feed strip (See-all list is unchanged).
+    const eligible = user.reason === 'contact' || user.reason === 'contact_name'
+      || user.reason === 'referral' || user.reason === 'referral_network'
+      || user.reason === 'mutual'
+      || (user.reason === 'same_city' && (user.mutualCount ?? 0) >= 1);
+    if (!eligible) continue;
+    seen.add(user.id);
+    buckets[dailyBucket(user.reason)].push(user);
+  }
+
+  const selected: T[] = [];
+  for (const bucket of buckets) {
+    if (selected.length >= count) break;
+    // Photo first, no-photo after — rotate inside each part so a
+    // later day never starts in the no-photo part while photo
+    // people are still available.
+    const parts = [
+      bucket.filter((user) => user.profilePictureUrl),
+      bucket.filter((user) => !user.profilePictureUrl),
+    ];
+    for (const part of parts) {
+      if (selected.length >= count || part.length === 0) continue;
+      const start = (seed + dayNumber * count) % part.length;
+      for (let step = 0; step < part.length && selected.length < count; step++) {
+        const user = part[(start + step) % part.length];
+        if (excluded.has(user.id)) continue;
+        selected.push(user);
+      }
+    }
+  }
+  return selected;
 }
 
 // Everyone who must never appear in a suggestion list: the user
@@ -251,6 +346,7 @@ export async function getFriendSuggestions(
   userId: string,
   page = 1,
   limit = SUGGESTION_LIMIT,
+  options: { daily?: boolean; excludeIds?: string[]; now?: Date } = {},
 ) {
   const safeLimit = Math.min(SUGGESTION_LIMIT, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : SUGGESTION_LIMIT));
   const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1);
@@ -434,9 +530,16 @@ export async function getFriendSuggestions(
   add(worldRestUsers, 'suggested');
 
   const ordered = rankSuggestionCandidates(candidates);
-  const total = ordered.length;
+  // Daily Feed six: deterministic per user + Pakistan date, contacts
+  // then referrals then city, photo first. Removed/added ids the
+  // client sends are skipped and backfilled from the same walk.
+  // See-all keeps the normal paginated list, unchanged.
+  const dailyUsers = options.daily
+    ? selectDailyPeople(ordered, userId, dailyPeopleDateKey(options.now), DAILY_PEOPLE_COUNT, options.excludeIds ?? [])
+    : null;
+  const total = dailyUsers ? dailyUsers.length : ordered.length;
   const start = (safePage - 1) * safeLimit;
-  const pageUsers = ordered.slice(start, start + safeLimit);
+  const pageUsers = dailyUsers ?? ordered.slice(start, start + safeLimit);
 
   // Mutual-friend avatars only for the returned page, never the whole
   // candidate pool. These are people the viewer already follows.
