@@ -904,7 +904,7 @@ export async function adminUploadReel(req: Request, res: Response, next: NextFun
       data: {
         userId: target.id,
         videoUrl,
-        caption: caption ? String(caption).substring(0, 500) : null,
+        caption: caption ? String(caption).substring(0, 200) : null,
       },
       select: { id: true, videoUrl: true, caption: true },
     });

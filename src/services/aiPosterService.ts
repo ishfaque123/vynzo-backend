@@ -301,12 +301,12 @@ export async function generatePosterContent(agent: PosterAgent): Promise<{ conte
       }
     }
 
-    const prompt = `Write ONE short social media post (under 250 characters) about: ${topic}.\nLANGUAGE: ${lang.instruction}.${avoid}${mentionInstruction}\nReturn ONLY the post text, no quotes, no explanation.`;
+    const prompt = `Write ONE short social media post (under 200 characters) about: ${topic}.\nLANGUAGE: ${lang.instruction}.${avoid}${mentionInstruction}\nReturn ONLY the post text, no quotes, no explanation.`;
 
     let text = await callCloudflareAI(agent.systemPrompt, prompt);
     if (!text) return null;
     // Clean up: strip quotes, limit length
-    text = text.replace(/^["'«»]+|["'«»]+$/g, '').trim().substring(0, 500);
+    text = text.replace(/^["'«»]+|["'«»]+$/g, '').trim().substring(0, 200);
     if (text.length < 10) return null;
 
     // Verify the mention actually made it into the text; drop tag if not

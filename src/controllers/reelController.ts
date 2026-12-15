@@ -23,7 +23,7 @@ export async function getReelsConfigHandler(req: Request, res: Response, next: N
 // manual category picker removed, AI watches the video instead)
 const detectCategorySchema = z.object({
   frames: z.array(z.string().max(500000)).min(1).max(3),
-  caption: z.string().max(500).optional(),
+  caption: z.string().max(200, 'Reel description must be 200 characters or less.').optional(),
 });
 export async function detectCategoryHandler(req: Request, res: Response, next: NextFunction) {
   try {
@@ -32,7 +32,7 @@ export async function detectCategoryHandler(req: Request, res: Response, next: N
     sendSuccess(res, { category, categories: REEL_CATEGORIES });
   } catch (err) { next(err); }
 }
-const createReelSchema = z.object({ caption: z.string().max(500).optional(), category: z.string().max(50).optional(), durationSec: z.coerce.number().int().positive().optional(), trimStartSec: z.coerce.number().min(0).optional(), trimEndSec: z.coerce.number().positive().optional(), filter: z.enum(['normal', 'warm', 'cool', 'bw', 'vintage', 'vivid', 'beauty']).optional(), textOverlay: z.string().max(100).optional(), textPosition: z.enum(['top', 'middle', 'bottom']).optional(), speed: z.enum(['0.5', '1', '1.5', '2']).optional(), letterbox: z.string().optional(), flip: z.string().optional(), rotate: z.string().optional(), crop: z.enum(['square', 'portrait']).optional() });
+const createReelSchema = z.object({ caption: z.string().max(200, 'Reel description must be 200 characters or less.').optional(), category: z.string().max(50).optional(), durationSec: z.coerce.number().int().positive().optional(), trimStartSec: z.coerce.number().min(0).optional(), trimEndSec: z.coerce.number().positive().optional(), filter: z.enum(['normal', 'warm', 'cool', 'bw', 'vintage', 'vivid', 'beauty']).optional(), textOverlay: z.string().max(100).optional(), textPosition: z.enum(['top', 'middle', 'bottom']).optional(), speed: z.enum(['0.5', '1', '1.5', '2']).optional(), letterbox: z.string().optional(), flip: z.string().optional(), rotate: z.string().optional(), crop: z.enum(['square', 'portrait']).optional() });
 export async function createReelHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const files = req.files as { video?: Express.Multer.File[]; cover?: Express.Multer.File[] } | undefined;

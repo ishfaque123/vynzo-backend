@@ -15,7 +15,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { REPORT_DETAILS_REQUIRED_MESSAGE } from '../services/moderationService';
 
 const createPostSchema = z.object({
-  content: z.string().max(2000).optional().default(''),
+  content: z.string().max(200, 'Post description must be 200 characters or less.').optional().default(''),
   visibility: z.enum(['public', 'private']).optional(),
   taggedUserIds: z.string().optional(),
   commentAudience: z.enum(['everyone', 'followers', 'only_me']).optional(),
@@ -126,7 +126,7 @@ export async function getUserPostsHandler(req: Request, res: Response, next: Nex
 }
 
 const updatePostSchema = z.object({
-  content: z.string().min(1).max(2000).optional(),
+  content: z.string().min(1).max(200, 'Post description must be 200 characters or less.').optional(),
   commentAudience: z.enum(['everyone', 'followers', 'only_me']).optional(),
 });
 
@@ -164,7 +164,7 @@ export async function setReactionHandler(req: Request, res: Response, next: Next
   } catch (err) { next(err); }
 }
 
-const sharePostSchema = z.object({ content: z.string().max(2000).optional().default('') });
+const sharePostSchema = z.object({ content: z.string().max(200, 'Post description must be 200 characters or less.').optional().default('') });
 
 export async function sharePostHandler(req: Request, res: Response, next: NextFunction) {
   try {
