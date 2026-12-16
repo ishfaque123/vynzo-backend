@@ -179,6 +179,9 @@ model User {
   // a timestamp, so the "one claim per day" boundary is exact.
   strikeLastClaimDay     String?           @db.VarChar(10) @map("strike_last_claim_day")
   strikeBestStreak       Int               @default(0) @map("strike_best_streak")
+  // PKT day ('YYYY-MM-DD') of the last Strike reminder push, so a
+  // user gets at most one reminder per day (owner order 2026-12-16).
+  strikeReminderDay      String?           @db.VarChar(10) @map("strike_reminder_day")
   strikeTotalClaims      Int               @default(0) @map("strike_total_claims")
   coinTransactions       CoinTransaction[]
   weeklyTaskClaims       WeeklyTaskClaim[]

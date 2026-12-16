@@ -12,6 +12,7 @@ import { seedPosterAgents, runPosterCycle, POSTER_CYCLE_MS, runLikeCycle, LIKE_C
 import { seedEngagerAgents, runEngagerCycle, runFollowBackCycle, runEngagerPostCycle, runEngagerReelCycle, runEngagerStoryCycle, runNewUserWelcomeCycle, seedViewerAgents, seedViewerAvatars, runViewerReelCycle, runViewerPostCycle, runViewerCreatePostCycle } from './services/aiEngagerService';
 import { seedOutreachAgents, runOutreachCycle, OUTREACH_CYCLE_MS, seedOfficialFollows, backfillOfficialFollows } from './services/aiOutreachService';
 import { ensureDisappearingDefaultMigration, ensureDisappearing24hMigration } from './services/messageService';
+import { runStrikeReminderCycle } from './services/strikeReminderService';
 
 async function start() {
   try {
@@ -146,6 +147,22 @@ async function start() {
     }
     runViralCheck();
     setInterval(runViralCheck, VIRAL_CHECK_INTERVAL_MS);
+
+    // Daily Strike reminder (owner order 2026-12-16): every 15
+    // minutes, users whose last claim was 22-30h ago and who have not
+    // claimed today get one push. First run is delayed so a deploy
+    // never fires reminders during startup; the per-day marker makes
+    // restarts safe. STRIKE_REMINDER_ENABLED=false is the kill switch.
+    const STRIKE_REMINDER_INTERVAL_MS = 15 * 60 * 1000;
+    async function runStrikeReminder() {
+      try {
+        await runStrikeReminderCycle();
+      } catch (err) {
+        console.error('Strike reminder cycle failed:', err);
+      }
+    }
+    setTimeout(runStrikeReminder, 2 * 60 * 1000);
+    setInterval(runStrikeReminder, STRIKE_REMINDER_INTERVAL_MS);
 
     if (aiAgentsEnabled) {
       // AI poster accounts: posting DISABLED by owner order 2026-12-01
