@@ -186,6 +186,13 @@ model User {
   // 30+ days ago or never). Capped at 3, then silent until the user
   // claims again; claiming resets this to 0 (owner order 2026-12-16).
   strikeWinbackCount     Int               @default(0) @map("strike_winback_count")
+  // Welcome Back 100 Coins (owner order 2026-12-16): stamped when a
+  // user has been inactive 7+ days, claimed once in a lifetime on
+  // return. welcomeBackDeviceSessionId is UNIQUE so one device can
+  // only ever claim the gift for one account (NULLs never collide).
+  welcomeBackEligibleAt  DateTime?         @map("welcome_back_eligible_at")
+  welcomeBackClaimedAt   DateTime?         @map("welcome_back_claimed_at")
+  welcomeBackDeviceSessionId String?       @unique @map("welcome_back_device_session_id")
   strikeTotalClaims      Int               @default(0) @map("strike_total_claims")
   coinTransactions       CoinTransaction[]
   weeklyTaskClaims       WeeklyTaskClaim[]

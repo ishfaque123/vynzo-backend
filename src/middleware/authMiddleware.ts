@@ -2,11 +2,12 @@ import { Request, Response, NextFunction } from 'express';
 import { verifyToken } from '../utils/jwt';
 import { ApiError } from './errorHandler';
 import { prisma } from '../config/prisma';
+import { stampWelcomeBackIfEligible } from '../services/welcomeBackService';
 
 declare global {
   namespace Express {
     interface Request {
-      user?: { id: string; role: string };
+      user?: { id: string; role: string; deviceSessionId?: string | null };
     }
   }
 }
@@ -23,8 +24,10 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
     // Tokens issued after the Devices feature carry the account-session id
     // that created them. If that session was remotely logged out, the
     // session row is gone — reject the token even though it hasn't expired.
+    let deviceSessionId: string | null = null;
     if (payload.accountSessionId) {
-      const session = await prisma.accountSession.findUnique({ where: { id: payload.accountSessionId }, select: { id: true } });
+      const session = await prisma.accountSession.findUnique({ where: { id: payload.accountSessionId }, select: { id: true, deviceSessionId: true } });
+      deviceSessionId = session?.deviceSessionId ?? null;
       if (!session) {
         throw new ApiError(401, 'SESSION_REVOKED', 'This session has been logged out.');
       }
@@ -42,7 +45,16 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
       throw new ApiError(401, 'NOT_AUTHENTICATED', 'Login required.');
     }
 
-    req.user = { id: user.id, role: user.role };
+    req.user = { id: user.id, role: user.role, deviceSessionId };
+
+    // Welcome Back gift: stamp eligibility from the PREVIOUS
+    // activity gap before the login streak refresh below overwrites
+    // lastLoginDate with today (fire-and-forget, never blocks).
+    // Gated on the already-loaded lastLoginDate so the common case
+    // (active today/yesterday) costs no extra query at all.
+    if (!user.lastLoginDate || Date.now() - user.lastLoginDate.getTime() >= 7 * 24 * 60 * 60 * 1000) {
+      stampWelcomeBackIfEligible(user.id).catch(() => {});
+    }
 
     // Update daily login streak (fire-and-forget, don't block the request)
     updateLoginStreak(user.id, user.lastLoginDate, user.loginStreak).catch(() => {});

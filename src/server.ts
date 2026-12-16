@@ -13,6 +13,7 @@ import { seedEngagerAgents, runEngagerCycle, runFollowBackCycle, runEngagerPostC
 import { seedOutreachAgents, runOutreachCycle, OUTREACH_CYCLE_MS, seedOfficialFollows, backfillOfficialFollows } from './services/aiOutreachService';
 import { ensureDisappearingDefaultMigration, ensureDisappearing24hMigration } from './services/messageService';
 import { runStrikeReminderCycle } from './services/strikeReminderService';
+import { runWelcomeBackStampCycle } from './services/welcomeBackService';
 
 async function start() {
   try {
@@ -163,6 +164,19 @@ async function start() {
     }
     setTimeout(runStrikeReminder, 2 * 60 * 1000);
     setInterval(runStrikeReminder, STRIKE_REMINDER_INTERVAL_MS);
+
+    // Welcome Back 100 Coins (owner order 2026-12-16): stamp users
+    // inactive 7+ days as eligible for the one-time gift, in bounded
+    // batches. WELCOME_BACK_ENABLED=false is the kill switch.
+    async function runWelcomeBackStamp() {
+      try {
+        await runWelcomeBackStampCycle();
+      } catch (err) {
+        console.error('Welcome Back stamp cycle failed:', err);
+      }
+    }
+    setTimeout(runWelcomeBackStamp, 3 * 60 * 1000);
+    setInterval(runWelcomeBackStamp, STRIKE_REMINDER_INTERVAL_MS);
 
     if (aiAgentsEnabled) {
       // AI poster accounts: posting DISABLED by owner order 2026-12-01

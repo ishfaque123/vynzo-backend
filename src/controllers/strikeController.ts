@@ -3,6 +3,7 @@ import { sendSuccess } from '../utils/ApiResponse';
 import { getStrikeStatus, getCoinBalance, claimStrike } from '../services/strikeService';
 import { createCoinsBoost } from '../services/boostService';
 import { getWeeklyTasks, claimWeeklyTask } from '../services/weeklyTaskService';
+import { getWelcomeBackStatus, claimWelcomeBack } from '../services/welcomeBackService';
 
 // Strike (7-day daily streak) + Coins handlers. Thin wrappers over
 // strikeService / boostService.createCoinsBoost — the same pattern as
@@ -51,6 +52,22 @@ export async function getWeeklyTasksHandler(req: Request, res: Response, next: N
 export async function claimWeeklyTaskHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await claimWeeklyTask(req.user!.id, String(req.params.key ?? ''));
+    sendSuccess(res, result);
+  } catch (err) { next(err); }
+}
+
+// Welcome Back 100 Coins (owner order 2026-12-16): status tells the
+// card whether the one-time gift is waiting; claim pays it once.
+export async function getWelcomeBackHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const status = await getWelcomeBackStatus(req.user!.id);
+    sendSuccess(res, status);
+  } catch (err) { next(err); }
+}
+
+export async function claimWelcomeBackHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await claimWelcomeBack(req.user!.id, req.user!.deviceSessionId ?? null);
     sendSuccess(res, result);
   } catch (err) { next(err); }
 }
