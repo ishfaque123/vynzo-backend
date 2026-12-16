@@ -190,6 +190,9 @@ export async function claimStrike(userId: string): Promise<StrikeStatus & { coin
         strikeLastClaimDay: today,
         strikeBestStreak: newBest,
         strikeTotalClaims: { increment: 1 },
+        // Claiming ends the win-back sequence: the dormant-user
+        // reminder counter starts fresh if they go quiet again.
+        strikeWinbackCount: 0,
       },
     });
     if (res.count !== 1) {

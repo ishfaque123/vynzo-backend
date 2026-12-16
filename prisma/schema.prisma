@@ -182,6 +182,10 @@ model User {
   // PKT day ('YYYY-MM-DD') of the last Strike reminder push, so a
   // user gets at most one reminder per day (owner order 2026-12-16).
   strikeReminderDay      String?           @db.VarChar(10) @map("strike_reminder_day")
+  // Win-back Strike reminders sent to a long-dormant user (last claim
+  // 30+ days ago or never). Capped at 3, then silent until the user
+  // claims again; claiming resets this to 0 (owner order 2026-12-16).
+  strikeWinbackCount     Int               @default(0) @map("strike_winback_count")
   strikeTotalClaims      Int               @default(0) @map("strike_total_claims")
   coinTransactions       CoinTransaction[]
   weeklyTaskClaims       WeeklyTaskClaim[]
