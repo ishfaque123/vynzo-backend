@@ -179,16 +179,46 @@ export async function reportReelCommentHandler(req: Request, res: Response, next
 export async function deleteReelCommentHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await deleteReelComment(req.user!.id, req.params.commentId)); } catch (err) { next(err); } }
 export async function reportReelHandler(req: Request, res: Response, next: NextFunction) { try { const { reason, details } = reportReelSchema.parse(req.body ?? {}); sendSuccess(res, await reportReel(req.user!.id, req.params.id, reason, details)); } catch (err) { next(err); } }
 export async function downloadReelHandler(req: Request, res: Response, next: NextFunction) {
+  // If the client disconnects before the response finishes, abort the
+  // encode/fetch immediately so CPU and the encode slot are freed.
+  const clientAbort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) clientAbort.abort();
+  });
   try {
     const reel = await getReelById(req.params.id, req.user!.id);
     const username = reel.author.username || 'user';
-    const video = await createWatermarkedReelDownload(reel.videoUrl, username);
+    const download = await createWatermarkedReelDownload(reel.videoUrl, username, {
+      signal: clientAbort.signal,
+    });
     res.status(200);
     res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Length', String(video.length));
+    res.setHeader('Content-Length', String(download.size));
     res.setHeader('Content-Disposition', `attachment; filename="frianzo-reel-${reel.id}.mp4"`);
-    res.send(video);
+    // Stream from disk instead of holding the whole video in RAM. Temp
+    // files are removed exactly once, however the stream ends.
+    const stream = createReadStream(download.filePath);
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      void download.cleanup();
+    };
+    stream.on('error', (err) => {
+      cleanup();
+      if (!res.headersSent) next(err);
+      else res.destroy(err);
+    });
+    res.on('close', () => {
+      stream.destroy();
+      cleanup();
+    });
+    res.on('finish', cleanup);
+    stream.pipe(res);
   } catch (err) {
+    if (err instanceof ApiError && err.statusCode === 429) {
+      res.setHeader('Retry-After', '30');
+    }
     next(err);
   }
 }
