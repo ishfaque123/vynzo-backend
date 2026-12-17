@@ -34,15 +34,14 @@ export async function postProfileSetup(req: Request, res: Response, next: NextFu
       throw new ApiError(403, 'PROFILE_ALREADY_COMPLETED', 'Profile setup already completed. Use Edit Profile to make changes.');
     }
     const data = profileSetupSchema.parse(req.body);
-    // Auto-detect country from IP — no longer asked in signup form.
-    // Cloudflare header first (it never arrives: api.frianzo.online is
-    // DNS-only, not proxied), then the server-side geoip lookup the login
-    // sessions already use. A failed lookup leaves country null as before.
+    // The country the user selected in profile setup always wins. IP
+    // auto-detection is only a fallback for older flows that send no
+    // country; it must never override the user's own choice.
     const ipCountry = req.headers['cf-ipcountry'];
     const headerCountry = typeof ipCountry === 'string' && /^[A-Z]{2}$/.test(ipCountry) ? ipCountry : null;
     const geoCountry = lookupLocation(extractRequestMeta(req).ipAddress).country;
     const autoCountry = headerCountry ?? (typeof geoCountry === 'string' && /^[A-Z]{2}$/.test(geoCountry) ? geoCountry : null);
-    const user = await completeProfile(req.user!.id, { ...data, country: autoCountry || data.country || null });
+    const user = await completeProfile(req.user!.id, { ...data, country: data.country || autoCountry || null });
     sendSuccess(res, { user: toPrivateProfile(user) });
   } catch (err) { next(err); }
 }
