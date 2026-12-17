@@ -171,6 +171,15 @@ export const includeShape = {
       likes: { select: { userId: true, type: true } },
       favorites: { select: { userId: true } },
       tags: { select: { user: { select: postAuthorSelect } } },
+      originalPost: {
+        include: {
+          user: { select: postAuthorSelect },
+          _count: { select: { likes: true, comments: { where: { parentCommentId: null } }, reposts: true } },
+          likes: { select: { userId: true, type: true } },
+          favorites: { select: { userId: true } },
+          tags: { select: { user: { select: postAuthorSelect } } },
+        },
+      },
     },
   },
 };
@@ -313,11 +322,19 @@ export async function createPost(userId: string, content: string, imageUrl?: str
 }
 
 export async function sharePost(userId: string, originalPostId: string, content: string) {
-  const original = await prisma.post.findUnique({ where: { id: originalPostId } });
+  let original = await prisma.post.findUnique({ where: { id: originalPostId } });
   if (!original) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
   if (original.visibility === 'private' && original.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You cannot share this post.');
 
-  const post = await prisma.post.create({ data: { userId, content, originalPostId }, include: includeShape });
+  const seen = new Set<string>([original.id]);
+  for (let depth = 0; depth < 20 && original.originalPostId; depth++) {
+    const parent = await prisma.post.findUnique({ where: { id: original.originalPostId } });
+    if (!parent || seen.has(parent.id)) break;
+    seen.add(parent.id);
+    original = parent;
+  }
+  if (original.visibility === 'private' && original.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You cannot share this post.');
+  const post = await prisma.post.create({ data: { userId, content, originalPostId: original.id }, include: includeShape });
   await createNotification({ userId: original.userId, actorId: userId, type: 'post_share', postId: post.id });
   return toPostDTO(post, userId);
 }
