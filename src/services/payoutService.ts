@@ -17,23 +17,71 @@ export const PAYOUT_METHODS: Record<string, { code: string; label: string; field
     { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'Account number', extra: 'Routing number' } },
     { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
   ],
+  BD: [
+    { code: 'bkash', label: 'bKash', fields: { accountNumber: 'Mobile number' } },
+    { code: 'nagad', label: 'Nagad', fields: { accountNumber: 'Mobile number' } },
+    { code: 'rocket', label: 'Rocket', fields: { accountNumber: 'Mobile number' } },
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'Account number', extra: 'Bank name' } },
+  ],
+  GB: [
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'Account number', extra: 'Sort code' } },
+    { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
+  ],
+  CA: [
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'Account number', extra: 'Institution / transit number' } },
+    { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
+  ],
+  DE: [
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'IBAN', extra: 'Bank name' } },
+    { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
+  ],
+  AE: [
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'IBAN', extra: 'Bank name' } },
+  ],
+  SA: [
+    { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'IBAN', extra: 'Bank name' } },
+    { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
+  ],
 };
 
+// Every other country still gets a payout option, so a user who has set
+// their country is never told to set it again.
+const GENERIC_PAYOUT_METHODS = [
+  { code: 'bank', label: 'Bank Transfer', fields: { accountNumber: 'Account number / IBAN', extra: 'Bank name' } },
+  { code: 'paypal', label: 'PayPal', fields: { accountNumber: 'PayPal email' } },
+];
+
+export function payoutMethodsFor(countryCode: string) {
+  return PAYOUT_METHODS[countryCode] || GENERIC_PAYOUT_METHODS;
+}
+
 const COUNTRY_NAMES: Record<string, string> = {
-  PK: 'Pakistan', IN: 'India', US: 'United States',
+  PK: 'Pakistan', IN: 'India', US: 'United States', BD: 'Bangladesh',
+  GB: 'United Kingdom', CA: 'Canada', DE: 'Germany',
+  AE: 'United Arab Emirates', SA: 'Saudi Arabia',
+};
+
+const COUNTRY_NAME_TO_CODE: Record<string, string> = {
+  pakistan: 'PK', india: 'IN', bangladesh: 'BD',
+  usa: 'US', 'united states': 'US', 'united states of america': 'US', america: 'US',
+  uk: 'GB', 'united kingdom': 'GB', england: 'GB',
+  canada: 'CA', germany: 'DE',
+  uae: 'AE', 'united arab emirates': 'AE',
+  'saudi arabia': 'SA',
 };
 
 export function normalizeCountryCode(raw?: string | null): string | null {
   if (!raw) return null;
   const v = raw.trim().toLowerCase();
-  if (v === 'pk' || v === 'pakistan') return 'PK';
-  if (v === 'in' || v === 'india') return 'IN';
-  if (v === 'us' || v === 'usa' || v === 'united states' || v === 'united states of america' || v === 'america') return 'US';
+  if (!v) return null;
+  if (COUNTRY_NAME_TO_CODE[v]) return COUNTRY_NAME_TO_CODE[v];
+  // Profile country is stored as a two-letter code (for example BD).
+  if (/^[a-z]{2}$/.test(v)) return v.toUpperCase();
   return null;
 }
 
 function toDTO(m: any) {
-  const countryMethods = PAYOUT_METHODS[m.country] || [];
+  const countryMethods = payoutMethodsFor(m.country);
   const methodLabel = countryMethods.find((x) => x.code === m.methodType)?.label || m.methodType;
   return {
     id: m.id,
@@ -59,7 +107,7 @@ export async function getPayoutMethods(userId: string) {
     methods: methods.map(toDTO),
     country: countryCode,
     countryName: countryCode ? COUNTRY_NAMES[countryCode] : null,
-    allowed: countryCode ? { [countryCode]: PAYOUT_METHODS[countryCode] } : {},
+    allowed: countryCode ? { [countryCode]: payoutMethodsFor(countryCode) } : {},
   };
 }
 
@@ -69,7 +117,7 @@ export async function addPayoutMethod(userId: string, data: {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
   const country = normalizeCountryCode(user?.country);
   if (!country) throw new ApiError(400, 'COUNTRY_REQUIRED', 'Please set your country in your profile first.');
-  const allowed = PAYOUT_METHODS[country];
+  const allowed = payoutMethodsFor(country);
   if (!allowed.some((m) => m.code === data.methodType)) {
     throw new ApiError(400, 'INVALID_METHOD', 'Unsupported payout method for your country.');
   }
