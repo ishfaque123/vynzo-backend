@@ -1,5 +1,6 @@
 import { GoogleAuth } from 'google-auth-library';
 import { prisma } from '../config/prisma';
+import { resolveNotificationAvatarUrl } from './notificationAvatarService';
 
 let auth: GoogleAuth | null = null;
 let projectId: string | null = null;
@@ -76,6 +77,12 @@ export async function sendPushToUser(
     return;
   }
 
+  // Send the small square notification copy of the sender photo, not the
+  // full-size original (clipped to a strip by the Android large-icon
+  // slot, and slow to download). Falls back to the original URL on any
+  // failure; never blocks the push.
+  const avatarUrl = await resolveNotificationAvatarUrl(payload.avatarUrl);
+
   await Promise.all(
     tokens.map(async ({ token }) => {
       const res = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
@@ -97,7 +104,7 @@ export async function sendPushToUser(
               url: payload.url ?? '/notifications',
               badge: String(badge),
               ...(payload.tag ? { tag: payload.tag } : {}),
-              ...(payload.avatarUrl ? { avatarUrl: payload.avatarUrl } : {}),
+              ...(avatarUrl ? { avatarUrl } : {}),
               ...(payload.type ? { type: payload.type } : {}),
               ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
               ...(payload.postId ? { postId: payload.postId } : {}),

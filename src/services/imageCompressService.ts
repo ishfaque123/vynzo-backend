@@ -190,6 +190,82 @@ export function avatarThumbKeyForUrl(fullUrl: string, r2PublicUrl: string): stri
 }
 
 /**
+ * Notification avatar (2026-12-18): a square 192x192 center-cropped JPEG
+ * for the Android notification large-icon slot. The slot expects a small
+ * square bitmap; handing it the full-size portrait original made some
+ * phones clip it to a thin top strip. A 192px square JPEG is typically
+ * ~8-15KB instead of the original's 45-258KB, so the notification photo
+ * also downloads far faster. Best-effort like the other thumbnails:
+ * returns null on any failure and the caller keeps the full avatar.
+ */
+export async function compressNotificationAvatarBuffer(
+  buffer: Buffer,
+  mimeType: string,
+): Promise<Buffer | null> {
+  if (!COMPRESSIBLE.has(mimeType)) return null;
+  let dir: string | null = null;
+  try {
+    dir = await mkdtemp(join(tmpdir(), 'fri-notif-avatar-'));
+    const inPath = join(dir, 'in');
+    const outPath = join(dir, 'notif.jpg');
+    await writeFile(inPath, buffer);
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i', inPath,
+        // Center-crop to the largest square, then scale to 192x192.
+        // Never upscale a smaller square beyond its own size.
+        '-vf', "crop='min(iw,ih)':'min(iw,ih)',scale='min(192,iw)':'min(192,ih)'",
+        '-frames:v', '1',
+        '-q:v', '6',
+        outPath,
+      ],
+      { timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+    );
+    const out = await readFile(outPath);
+    if (out.length > 0) return out;
+    return null;
+  } catch (err) {
+    console.error('[image] notification avatar failed, keeping full avatar only', err);
+    return null;
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Derive the notification-avatar R2 key from a full avatar URL, or null
+ * if it is not one of our R2 avatar URLs. The square copy always lives
+ * under the full avatar's key with "-notif.jpg" replacing the extension:
+ *   avatars/<uuid>.jpeg -> avatars/<uuid>-notif.jpg
+ * Only avatar keys qualify — post/cover images are never notification
+ * photos, and external URLs (for example Google profile photos) are
+ * left untouched. */
+export function notificationAvatarKeyForUrl(fullUrl: string, r2PublicUrl: string): string | null {
+  const prefix = `${r2PublicUrl}/`;
+  if (!fullUrl.startsWith(prefix)) return null;
+  const key = fullUrl.slice(prefix.length);
+  if (!key.startsWith('avatars/')) return null;
+  if (key.includes('..') || key.includes('?') || key.includes('#')) return null;
+  const dot = key.lastIndexOf('.');
+  if (dot <= 'avatars/'.length) return null;
+  const base = key.slice(0, dot);
+  if (base.endsWith('-thumb') || base.endsWith('-notif') || base.endsWith('-medium')) return null;
+  return `${base}-notif.jpg`;
+}
+
+/** Derive the notification avatar's full public URL, or null. Pure string
+ * math — it does NOT check whether the object exists yet. */
+export function notificationAvatarUrlForUrl(
+  fullUrl: string | null | undefined,
+  r2PublicUrl: string,
+): string | null {
+  if (!fullUrl) return null;
+  const key = notificationAvatarKeyForUrl(fullUrl, r2PublicUrl);
+  return key ? `${r2PublicUrl}/${key}` : null;
+}
+
+/**
  * Post-photo thumbnail (2026-11-11): a ~320px JPEG for blur-up loading
  * (FB/Instagram style — the tiny blurred photo shows instantly, then the
  * full photo sharpens in). The full post photo is up to 1600px (~300-600KB);

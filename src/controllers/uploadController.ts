@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../middleware/errorHandler';
 import { uploadToR2, uploadBufferToKey } from '../config/r2';
-import { compressImageBuffer, compressThumbnailBuffer, avatarThumbKeyForUrl } from '../services/imageCompressService';
+import { compressImageBuffer, compressThumbnailBuffer, avatarThumbKeyForUrl, compressNotificationAvatarBuffer, notificationAvatarKeyForUrl } from '../services/imageCompressService';
 import { env } from '../config/env';
 import { prisma } from '../config/prisma';
 import { createPost } from '../services/postService';
@@ -20,6 +20,17 @@ export async function uploadAvatarHandler(req: Request, res: Response, next: Nex
       if (thumb && thumbKey) await uploadBufferToKey(thumb, thumbKey, 'image/jpeg');
     } catch (err) {
       console.error('[avatar] thumbnail upload failed, keeping full avatar only', err);
+    }
+    // Best-effort square 192x192 copy for phone notifications
+    // (avatars/<uuid>-notif.jpg). The Android large-icon slot clips the
+    // full-size portrait original to a thin strip; the square copy shows
+    // the whole photo and downloads in ~8-15KB. Never fails the upload.
+    try {
+      const notif = await compressNotificationAvatarBuffer(req.file.buffer, req.file.mimetype);
+      const notifKey = notif ? notificationAvatarKeyForUrl(url, env.r2PublicUrl) : null;
+      if (notif && notifKey) await uploadBufferToKey(notif, notifKey, 'image/jpeg');
+    } catch (err) {
+      console.error('[avatar] notification avatar upload failed, keeping full avatar only', err);
     }
     const user = await prisma.user.update({
       where: { id: req.user!.id },
