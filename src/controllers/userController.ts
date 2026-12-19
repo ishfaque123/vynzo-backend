@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { REPORT_DETAILS_REQUIRED_MESSAGE } from '../services/moderationService';
 import { claimReferral, getMyReferralInfo, getLeaderboard, LeaderboardCategory } from '../services/referralService';
 import { getDashboardStats } from '../services/dashboardService';
+import { uploadAvatarWithCopies } from '../services/avatarUploadService';
 
 export async function getMyProfile(req: Request, res: Response, next: NextFunction) {
   try {
@@ -207,7 +208,7 @@ export async function reportUserHandler(req: Request, res: Response, next: NextF
 export async function updateAvatarHandler(req: Request, res: Response, next: NextFunction) {
   try {
     if (!req.file) throw new ApiError(400, 'NO_FILE', 'No image uploaded.');
-    const url = await uploadToR2(req.file.buffer, req.file.mimetype, 'avatars');
+    const { url } = await uploadAvatarWithCopies(req.file.buffer, req.file.mimetype);
     const user = await updateProfile(req.user!.id, { profilePictureUrl: url } as any);
     sendSuccess(res, { user: toPrivateProfile(user) });
   } catch (err) { next(err); }

@@ -6,6 +6,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { createNotification } from '../services/notificationService';
 import { FREE_MONTH_DAYS, FREE_MONTH_REQUEST_REASON } from '../config/verification';
 import { getSiteSettings, updateSeoSettings } from '../services/settingsService';
+import { uploadAvatarWithCopies } from '../services/avatarUploadService';
 
 const PAGE_SIZE_MAX = 50;
 
@@ -854,8 +855,7 @@ export async function setAdminUserAvatar(req: Request, res: Response, next: Next
 
     const data: any = {};
     if (req.file) {
-      const { uploadToR2 } = await import('../config/r2');
-      data.profilePictureUrl = await uploadToR2(req.file.buffer, req.file.mimetype, 'avatars');
+      data.profilePictureUrl = (await uploadAvatarWithCopies(req.file.buffer, req.file.mimetype)).url;
     }
     if (bio !== undefined) data.bio = String(bio).substring(0, 300);
     if (city !== undefined) data.city = String(city).substring(0, 100);
