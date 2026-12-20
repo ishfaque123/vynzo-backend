@@ -13,7 +13,7 @@ function generateCode(length = 10): string {
   return code;
 }
 
-export const SHARE_CHANNELS = ['copy', 'whatsapp', 'whatsapp_status', 'messenger', 'facebook', 'facebook_story', 'sms', 'dm'] as const;
+export const SHARE_CHANNELS = ['copy', 'whatsapp', 'whatsapp_status', 'messenger', 'facebook', 'facebook_story', 'sms', 'dm', 'telegram', 'threads', 'story'] as const;
 export type ShareChannel = (typeof SHARE_CHANNELS)[number];
 
 export async function recordShareEvent(targetType: 'post' | 'reel', targetId: string, channel: string, userId?: string) {
