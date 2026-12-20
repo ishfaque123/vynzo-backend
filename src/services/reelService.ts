@@ -330,7 +330,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       : Promise.resolve(null),
     // User interests for personalization
     currentUserId
-      ? prisma.user.findUnique({ where: { id: currentUserId }, select: { interests: true } }).then(u => new Set<string>(Array.isArray(u?.interests) ? (u.interests as string[]) : [])).catch(() => new Set<string>())
+      ? prisma.user.findUnique({ where: { id: currentUserId }, select: { interests: true } }).then(u => new Set<string>(Array.isArray(u?.interests) ? (u.interests as string[]).map((x) => x.toLowerCase()) : [])).catch(() => new Set<string>())
       : Promise.resolve(new Set<string>()),
     // Not-interested feedback
     currentUserId
@@ -348,11 +348,15 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // Build not-interested sets
   const interestedCats = new Set<string>();
   const notInterestedCats = new Set<string>();
+  const interestedCreators = new Set<string>();
   const notInterestedCreators = new Set<string>();
   for (const ni of notInterestedList) {
-    if (ni.type === 'category') notInterestedCats.add(ni.value);
-    else if (ni.type === 'interested_category') interestedCats.add(ni.value);
-    else if (ni.type === 'creator') notInterestedCreators.add(ni.value);
+    if (!ni || typeof ni.value !== 'string') continue;
+    // Latest answer wins when old opposite entries are still stored.
+    if (ni.type === 'category') { notInterestedCats.add(ni.value.toLowerCase()); interestedCats.delete(ni.value.toLowerCase()); }
+    else if (ni.type === 'interested_category') { interestedCats.add(ni.value.toLowerCase()); notInterestedCats.delete(ni.value.toLowerCase()); }
+    else if (ni.type === 'creator') { notInterestedCreators.add(ni.value); interestedCreators.delete(ni.value); }
+    else if (ni.type === 'interested_creator') { interestedCreators.add(ni.value); notInterestedCreators.delete(ni.value); }
   }
 
   // Build creator affinity map: creatorId -> score (0-1)
@@ -404,7 +408,8 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       // entry that can still land in the top-3 watched categories and boost
       // a category the user never actually watched.
       if (w === 0) continue;
-      categoryWatch.set(cat, (categoryWatch.get(cat) || 0) + w);
+      const key = cat.toLowerCase();
+      categoryWatch.set(key, (categoryWatch.get(key) || 0) + w);
     }
   }
   // Top 3 watched categories get boost
@@ -740,14 +745,15 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // Settings interest (+25), watched a lot (+35), explicit "Interested" (+40)
     if (r.category) {
       let interestBoost = 0;
-      if (userInterests.has(r.category)) interestBoost = Math.max(interestBoost, 25);
-      if (topCatSet.has(r.category)) interestBoost = Math.max(interestBoost, 35);
-      if (interestedCats.has(r.category)) interestBoost = Math.max(interestBoost, 40);
+      if (userInterests.has(r.category.toLowerCase())) interestBoost = Math.max(interestBoost, 25);
+      if (topCatSet.has(r.category.toLowerCase())) interestBoost = Math.max(interestBoost, 35);
+      if (interestedCats.has(r.category.toLowerCase())) interestBoost = Math.max(interestBoost, 40);
       score += interestBoost;
     }
     // Not-interested penalty (Facebook-style feedback)
-    if (r.category && notInterestedCats.has(r.category)) score -= 50;
-    if (notInterestedCreators.has(r.userId)) score -= 50;
+    if (r.category && notInterestedCats.has(r.category.toLowerCase())) score -= 50;
+    if (interestedCreators.has(r.userId)) score += 40;
+    if (notInterestedCreators.has(r.userId) && !isMine && !followingSet.has(r.userId) && !contactIds.has(r.userId)) score -= 50;
 
     // 7. Penalize already-seen reels (avoid repeats)
     // REFRESH FIX 2 (2026-11-10): fresh (<48h) seen reels are EXEMPT —

@@ -322,9 +322,10 @@ export async function createPost(userId: string, content: string, imageUrl?: str
 }
 
 export async function sharePost(userId: string, originalPostId: string, content: string) {
-  let original = await prisma.post.findUnique({ where: { id: originalPostId } });
-  if (!original) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
-  if (original.visibility === 'private' && original.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You cannot share this post.');
+  const found = await prisma.post.findUnique({ where: { id: originalPostId } });
+  if (!found) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
+  if (found.visibility === 'private' && found.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'You cannot share this post.');
+  let original: typeof found = found;
 
   const seen = new Set<string>([original.id]);
   for (let depth = 0; depth < 20 && original.originalPostId; depth++) {
@@ -409,7 +410,7 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   const viewerContextPromise = currentUserId
     ? Promise.all([
         prisma.follow.findMany({ where: { followerId: currentUserId }, select: { followingId: true } }).catch(() => [] as Array<{ followingId: string }>),
-        prisma.user.findUnique({ where: { id: currentUserId }, select: { country: true, city: true, province: true } }).catch(() => null),
+        prisma.user.findUnique({ where: { id: currentUserId }, select: { country: true, city: true, province: true, notInterested: true } }).catch(() => null),
         prisma.userContact.findMany({ where: { ownerId: currentUserId }, select: { contactUserId: true } }).catch(() => [] as Array<{ contactUserId: string }>),
         prisma.like.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => [] as Array<{ post: { userId: string } }>),
         prisma.comment.findMany({ where: { userId: currentUserId }, select: { post: { select: { userId: true } } }, take: 200, orderBy: { createdAt: 'desc' } }).catch(() => [] as Array<{ post: { userId: string } | null }>),
@@ -498,6 +499,9 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   // Set for O(1) checks in the scoring loop. Guests have no contacts.
   const contactIds = new Set<string>();
   const affinityMap = new Map<string, number>();
+  // Interest-box feedback (2026-12-20): latest answer per topic/creator.
+  const topicFeedback = new Map<string, boolean>();
+  const creatorFeedback = new Map<string, boolean>();
   const seenPostIds = new Set<string>();
   // SEEN ROTATION (2026-12-14): seed the seen set from the client's
   // shown ids (guest localStorage; SSR/snapshot page on screen for
@@ -511,6 +515,14 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     currentUserCountry = normalizeCountry(me?.country) ?? null;
     currentUserCity = me?.city ?? null;
     currentUserProvince = me?.province ?? null;
+    const feedback = Array.isArray((me as any)?.notInterested) ? (me as any).notInterested : [];
+    for (const item of feedback) {
+      if (!item || typeof item.value !== 'string') continue;
+      if (item.type === 'interested_category') topicFeedback.set(item.value.toLowerCase(), true);
+      else if (item.type === 'category') topicFeedback.set(item.value.toLowerCase(), false);
+      else if (item.type === 'interested_creator') creatorFeedback.set(item.value, true);
+      else if (item.type === 'creator') creatorFeedback.set(item.value, false);
+    }
     for (const c of contacts) contactIds.add(c.contactUserId);
     for (const l of pastLikes) affinityMap.set(l.post.userId, (affinityMap.get(l.post.userId) || 0) + WEIGHTS.affinityPerPastLike);
     for (const cm of pastComments) {
@@ -817,7 +829,20 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     const verifiedBoost = (post.user as any)?.isVerified ? WEIGHTS.verifiedBonus / (1 + hoursOld / 24) : 0;
     // REAL USER BOOST: non-AI authors get +150 so real users' posts rank first
     const realUserBoost = !aiUserIds.has(post.userId) ? REAL_USER_BOOST : 0;
-    const baseScore = recencyScore + engagementScore + locationBoost + followingBonus + affinityBoost + verifiedBoost + realUserBoost;
+    // Interest-box ranking: Interested lifts the same topic (hashtag)
+    // and creator; Not interested lowers them. A negative answer never
+    // demotes the viewer's own, followed, or contact authors.
+    let interestFeedbackScore = 0;
+    const hashtags = [...String((post as any).content || '').matchAll(/#([\p{L}\p{N}_]+)/gu)]
+      .map((m) => m[1].toLowerCase());
+    if (hashtags.some((tag) => topicFeedback.get(tag) === true)) interestFeedbackScore += 40;
+    else if (hashtags.some((tag) => topicFeedback.get(tag) === false)) interestFeedbackScore -= 60;
+    const creatorAnswer = creatorFeedback.get(post.userId);
+    if (creatorAnswer === true) interestFeedbackScore += 60;
+    else if (creatorAnswer === false && post.userId !== currentUserId && !followingIds.has(post.userId) && !contactIds.has(post.userId)) {
+      interestFeedbackScore -= 80;
+    }
+    const baseScore = recencyScore + engagementScore + locationBoost + followingBonus + affinityBoost + verifiedBoost + realUserBoost + interestFeedbackScore;
     // PROMOTION DEMOTION (owner order 2026-12-14): other-platform /
     // investment-scheme promotion ranks low. Ranking only — the post is
     // never deleted or hidden. The author's own post is exempt so they

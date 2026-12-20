@@ -401,14 +401,30 @@ export async function updateMyInterests(req: Request, res: Response, next: NextF
 
 export async function markNotInterested(req: Request, res: Response, next: NextFunction) {
   try {
-    const { type, value } = req.body; // type: 'category' | 'creator' | 'interested_category', value: string
-    if (!['category', 'creator', 'interested_category'].includes(type) || typeof value !== 'string') {
+    const { type } = req.body;
+    const rawValue = req.body?.value;
+    // Interest feedback (2026-12-20): positive and negative signals for
+    // both the topic and the creator. The newest answer for the same
+    // topic/creator replaces the opposite older answer.
+    if (!['category', 'creator', 'interested_category', 'interested_creator'].includes(type) || typeof rawValue !== 'string') {
       throw new ApiError(400, 'INVALID_FEEDBACK', 'Invalid feedback type.');
+    }
+    const value = type.endsWith('category') ? rawValue.trim().toLowerCase() : rawValue.trim();
+    if (!value || value.length > 100) {
+      throw new ApiError(400, 'INVALID_FEEDBACK', 'Invalid feedback value.');
     }
     const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { notInterested: true } });
     const current = Array.isArray(user?.notInterested) ? (user.notInterested as any[]) : [];
-    // Remove existing entry for same type+value, then add
-    const filtered = current.filter((x: any) => !(x.type === type && x.value === value));
+    const opposite: Record<string, string> = {
+      category: 'interested_category',
+      interested_category: 'category',
+      creator: 'interested_creator',
+      interested_creator: 'creator',
+    };
+    const filtered = current.filter((x: any) => !(
+      (x.type === type || x.type === opposite[type]) &&
+      (type.endsWith('category') ? String(x.value).toLowerCase() : x.value) === value
+    ));
     filtered.push({ type, value, at: new Date().toISOString() });
     // Keep max 100 entries
     const trimmed = filtered.slice(-100);
