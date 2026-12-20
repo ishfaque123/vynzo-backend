@@ -12,8 +12,9 @@ const COOLDOWN_DAYS = 30;
 // is never sent to other viewers at all. Phone and email are locked by
 // default; every other field is public by default.
 export const PROFILE_CATEGORIES = ['Personal', 'Video Creator', 'Business', 'Artist', 'Public Figure', 'Other'];
+export const RELATIONSHIP_STATUSES = ['Single', 'Married'];
 export const SOCIAL_LINK_KEYS = ['facebook', 'instagram', 'youtube', 'tiktok'];
-export const INTRO_PRIVACY_KEYS = ['category', 'location', 'dateOfBirth', 'gender', 'website', 'facebook', 'instagram', 'youtube', 'tiktok', 'phone', 'email'];
+export const INTRO_PRIVACY_KEYS = ['category', 'location', 'dateOfBirth', 'gender', 'relationshipStatus', 'website', 'facebook', 'instagram', 'youtube', 'tiktok', 'phone', 'email'];
 const INTRO_PRIVATE_BY_DEFAULT = new Set(['phone', 'email']);
 
 export function introFieldVisible(privacy: any, key: string): boolean {
@@ -32,6 +33,7 @@ export function buildIntro(user: any, isSelf: boolean) {
     province: show('location') ? (user.province ?? null) : null,
     dateOfBirth: show('dateOfBirth') ? (user.dateOfBirth ?? null) : null,
     gender: show('gender') ? (user.gender ?? null) : null,
+    relationshipStatus: show('relationshipStatus') ? (user.relationshipStatus ?? null) : null,
     website: show('website') ? (user.website ?? null) : null,
     facebook: show('facebook') ? (links.facebook ?? null) : null,
     instagram: show('instagram') ? (links.instagram ?? null) : null,
@@ -74,6 +76,7 @@ export function toPrivateProfile(user: any) {
     dobChangedAt: user.dobChangedAt,
     isVerified: user.isVerified ?? false,
     category: user.category ?? null,
+    relationshipStatus: user.relationshipStatus ?? null,
     socialLinks: user.socialLinks ?? {},
     introPrivacy: user.introPrivacy ?? {},
     publicKey: user.publicKey ?? null,
@@ -247,6 +250,13 @@ export async function updateProfile(userId: string, data: any) {
   const updateData: any = { ...data };
   if (data.category !== undefined) {
     updateData.category = PROFILE_CATEGORIES.includes(data.category) ? data.category : null;
+  }
+  if (data.relationshipStatus !== undefined) {
+    // Only 'Single'/'Married' are stored; null (or anything invalid
+    // reaching here past the validator) clears the field.
+    updateData.relationshipStatus = RELATIONSHIP_STATUSES.includes(data.relationshipStatus)
+      ? data.relationshipStatus
+      : null;
   }
   if (data.socialLinks !== undefined) {
     const src = data.socialLinks && typeof data.socialLinks === 'object' ? data.socialLinks : {};

@@ -213,6 +213,9 @@ model User {
   verifiedUntil          DateTime?         @map("verified_until")
   freeMonthClaimed       Boolean           @default(false) @map("free_month_claimed")
   category               String?           @db.VarChar(32)
+  // Optional Intro field (2026-12-20): 'Single' or 'Married' only,
+  // validated in the API layer; NULL when not set.
+  relationshipStatus     String?           @db.VarChar(32) @map("relationship_status")
   socialLinks            Json?             @map("social_links")
   introPrivacy           Json?             @map("intro_privacy")
   verificationRequests   VerificationRequest[]

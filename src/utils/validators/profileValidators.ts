@@ -55,6 +55,7 @@ export const profileUpdateSchema = z.object({
   isPrivate: z.boolean().optional(),
   publicKey: z.string().max(2000).optional(),
   category: z.enum(['Personal', 'Video Creator', 'Business', 'Artist', 'Public Figure', 'Other']).nullable().optional(),
+  relationshipStatus: z.enum(['Single', 'Married']).nullable().optional(),
   socialLinks: z.object({
     facebook: z.string().max(200).optional(),
     instagram: z.string().max(200).optional(),
@@ -66,6 +67,7 @@ export const profileUpdateSchema = z.object({
     location: z.boolean().optional(),
     dateOfBirth: z.boolean().optional(),
     gender: z.boolean().optional(),
+    relationshipStatus: z.boolean().optional(),
     website: z.boolean().optional(),
     facebook: z.boolean().optional(),
     instagram: z.boolean().optional(),
