@@ -67,7 +67,8 @@ type NotificationType =
   | 'account_activated'
   | 'follower_milestone'
   | 'friend_request'
-  | 'friend_request_accepted';
+  | 'friend_request_accepted'
+  | 'official_post';
 
 // Toggle-style actions (like/unlike, follow/unfollow) must not notify the
 // same person about the same thing again and again.
@@ -257,6 +258,8 @@ const PUSH_TEXT: Record<string, (name: string, others: number, reaction?: string
   // Owner's exact wording (2026-12-02): "[Name] sent you a friend request".
   friend_request: (n, o) => `${withOthers(n, o)} sent you a friend request`,
   friend_request_accepted: (n, o) => `${withOthers(n, o)} accepted your friend request`,
+  // Official @frienzo post win-back (2026-12-21): exact owner wording.
+  official_post: () => 'Frianzo posted something new',
 };
 
 // Action-only push bodies for person notifications: the person's name moves
@@ -289,7 +292,7 @@ function prefCategoryFor(type: string): string | null {
   if (type === 'follow' || type === 'friend_request' || type === 'friend_request_accepted') return 'follows';
   if (type === 'comment_mention') return 'mentions';
   if (type === 'post_share') return 'shares';
-  if (type === 'viral_post') return 'viral';
+  if (type === 'viral_post' || type === 'official_post') return 'viral';
   return null; // system/security types always send
 }
 

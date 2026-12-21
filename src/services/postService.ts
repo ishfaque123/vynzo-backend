@@ -304,6 +304,25 @@ export async function createPost(userId: string, content: string, imageUrl?: str
   }
 
   awardAchievement(userId, 'first_post').catch(() => {});
+  // Official @frienzo post: notify inactive users only (win-back,
+  // owner order 2026-12-21). Background only — the service itself
+  // re-checks that the author is exactly @frienzo, the post is
+  // public, and every cap holds, so no other author's post can
+  // trigger it. A failure here never affects the post.
+  if (visibility === 'public' && !opts?.systemAnnouncement) {
+    setImmediate(() => {
+      import('./officialPostNotificationService')
+        .then(({ notifyInactiveUsersOfOfficialPost }) =>
+          notifyInactiveUsersOfOfficialPost({
+            postId: post.id,
+            authorId: userId,
+            visibility,
+            systemAnnouncement: !!opts?.systemAnnouncement,
+          })
+        )
+        .catch((err) => console.error('[official-post] background notify failed', err));
+    });
+  }
   if (content?.trim()) {
     setImmediate(() => { moderatePost(post.id).catch((err) => console.error('[moderation] background post check failed', err)); });
   }
