@@ -233,7 +233,7 @@ async function getVerificationEligibility(userId: string) {
 
   const accountAgeDays = Math.floor((Date.now() - user.createdAt.getTime()) / (1000 * 60 * 60 * 24));
   const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-  const [posts, followers, referrals, strikes, removals] = await Promise.all([
+  const [posts, followers, referrals, strikes, removals, approvedFreeMonths] = await Promise.all([
     prisma.post.count({ where: { userId, originalPostId: null } }),
     prisma.follow.count({ where: { followingId: userId } }),
     prisma.referral.count({ where: { referrerId: userId } }).catch(() => 0),
@@ -245,6 +245,7 @@ async function getVerificationEligibility(userId: string) {
         createdAt: { gte: ninetyDaysAgo },
       },
     }).catch(() => 0),
+    prisma.verificationRequest.count({ where: { userId, status: { in: ['approved', 'pending'] }, reason: FREE_MONTH_REQUEST_REASON } }).catch(() => 0),
   ]);
 
   const hasPhoto = !!user.profilePictureUrl;
@@ -277,6 +278,10 @@ async function getVerificationEligibility(userId: string) {
     displayName: user.displayName,
     country: user.country,
     freeMonthClaimed: user.freeMonthClaimed,
+    // Owner decision (2026-12-21): after the first free month expires,
+    // one more free claim is allowed. A third free month is not.
+    freeMonthClaimsUsed: Math.max(approvedFreeMonths, user.freeMonthClaimed ? 1 : 0),
+    freeMonthAvailable: Math.max(approvedFreeMonths, user.freeMonthClaimed ? 1 : 0) < 2,
   };
 }
 
@@ -331,8 +336,8 @@ export async function getMyVerificationRequest(req: Request, res: Response, next
 // The plan page's first month costs Rs 0 (owner decision 2026-11-18).
 // Tapping "Get Verified" submits a verification request for team
 // review (owner decision 2026-11-20) — the tick is granted by the
-// admin review, not instantly, and runs for 30 days. One free month
-// per account, ever: freeMonthClaimed is set when the team approves.
+// admin review, not instantly, and runs for 30 days. Owner decision
+// 2026-12-21: after expiry, a second free claim is allowed; a third is not.
 export async function claimFreeVerificationMonth(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.user!.id;
@@ -345,7 +350,11 @@ export async function claimFreeVerificationMonth(req: Request, res: Response, ne
     const now = new Date();
     const tickActive = user.isVerified && (user.verifiedUntil === null || user.verifiedUntil.getTime() > now.getTime());
     if (tickActive) throw new ApiError(400, 'ALREADY_VERIFIED', 'Your account is already verified.');
-    if (user.freeMonthClaimed) throw new ApiError(400, 'FREE_MONTH_ALREADY_USED', 'The free month has already been used on this account.');
+    const approvedFreeMonths = await prisma.verificationRequest.count({
+      where: { userId, status: { in: ['approved', 'pending'] }, reason: FREE_MONTH_REQUEST_REASON },
+    });
+    const freeMonthsUsed = Math.max(approvedFreeMonths, user.freeMonthClaimed ? 1 : 0);
+    if (freeMonthsUsed >= 2) throw new ApiError(400, 'FREE_MONTH_ALREADY_USED', 'Both free months have already been used on this account.');
 
     const eligibility = await getVerificationEligibility(userId);
     if (!eligibility.eligible) {
