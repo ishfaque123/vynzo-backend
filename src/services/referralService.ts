@@ -1,10 +1,18 @@
 import { prisma } from '../config/prisma';
 import { ApiError } from '../middleware/errorHandler';
 import { toggleFollow } from './followService';
+import {
+  decideReferralEarning,
+  isReferralEarningCountry,
+  REFERRAL_ACTIVE_DAYS_REQUIRED,
+  REFERRAL_EARNING_AMOUNT,
+  REFERRAL_FREE_COUNT,
+} from './referralEarning';
 
-// Referrals are the monetization gate only (25 referrals unlock earning).
-// Referral claims themselves no longer pay (AdMob approval fix, owner order 2026-10-28):
-// previously earned referral credit stays untouched.
+// Referrals are the monetization gate (25 referrals unlock earning).
+// Owner order 2026-12-23: Bangladesh and USA referrers also earn $0.05
+// per referral from referral 26, confirmed after the referred user is
+// active on 3 different days. Other countries earn nothing here.
 
 function extractReferralUsername(raw: string): string | null {
   const value = raw.trim();
@@ -27,18 +35,39 @@ async function getOfficialUser() {
 export async function getMyReferralInfo(userId: string) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { username: true },
+    select: { username: true, country: true },
   });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
 
   const count = await prisma.referral.count({ where: { referrerId: userId } });
+  const earningRows = await prisma.referral.groupBy({
+    by: ['earningStatus'],
+    where: { referrerId: userId },
+    _sum: { earningAmount: true },
+    _count: { id: true },
+  });
+  const sumFor = (status: string) =>
+    earningRows.find((r) => r.earningStatus === status)?._sum.earningAmount ?? 0;
+  const countFor = (status: string) =>
+    earningRows.find((r) => r.earningStatus === status)?._count.id ?? 0;
   const username = user.username ?? '';
   const referralLink = username
     ? 'https://play.google.com/store/apps/details?id=com.frianzo.app&referrer=' +
       encodeURIComponent(`username=${username}`)
     : null;
 
-  return { count, referralLink };
+  return {
+    count,
+    referralLink,
+    referralEarning: {
+      eligible: isReferralEarningCountry(user.country),
+      perReferral: REFERRAL_EARNING_AMOUNT,
+      freeReferrals: REFERRAL_FREE_COUNT,
+      pendingAmount: sumFor('pending'),
+      confirmedAmount: sumFor('confirmed'),
+      heldCount: countFor('hold'),
+    },
+  };
 }
 
 export type LeaderboardCategory = 'followers' | 'likers' | 'commenters' | 'referrers';
@@ -107,6 +136,7 @@ export async function claimReferral(
   referredUserId: string,
   rawInstallReferrer: string,
   deviceFingerprint: string,
+  ipCountry?: string | null,
 ) {
   const username = extractReferralUsername(rawInstallReferrer);
   if (!username) throw new ApiError(400, 'INVALID_REFERRAL', 'Referral information is invalid.');
@@ -117,13 +147,13 @@ export async function claimReferral(
 
   const referredUser = await prisma.user.findUnique({
     where: { id: referredUserId },
-    select: { id: true, username: true },
+    select: { id: true, username: true, country: true },
   });
   if (!referredUser) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
 
   const referrer = await prisma.user.findUnique({
     where: { username },
-    select: { id: true, username: true, accountStatus: true },
+    select: { id: true, username: true, accountStatus: true, country: true },
   });
   if (!referrer || referrer.accountStatus !== 'active') {
     throw new ApiError(400, 'REFERRER_NOT_FOUND', 'Referral user was not found.');
@@ -146,14 +176,27 @@ export async function claimReferral(
 
   try {
     const result = await prisma.$transaction(async (tx) => {
+      const existingCount = await tx.referral.count({ where: { referrerId: referrer.id } });
+      const decision = decideReferralEarning({
+        referralNumber: existingCount + 1,
+        referrerCountry: referrer.country,
+        referredCountry: referredUser.country,
+        ipCountry: ipCountry ?? null,
+      });
       const referral = await tx.referral.create({
         data: {
           referrerId: referrer.id,
           referredUserId,
           deviceFingerprint,
           installReferrer: rawInstallReferrer.slice(0, 1000),
+          earningStatus: decision.status,
+          earningAmount: decision.amount,
+          earningReason: decision.reason,
+          referrerCountry: referrer.country,
+          referredCountry: referredUser.country,
+          ipCountry: ipCountry ?? null,
         },
-        select: { id: true },
+        select: { id: true, earningStatus: true, earningAmount: true },
       });
 
       return referral;
@@ -175,14 +218,73 @@ export async function claimReferral(
       await ensureFollow(official.id);
     }
 
-    // No referral payout: the referrer earns nothing for this claim.
-    const earned = 0;
-
-    return { accepted: true, referralId: result.id, referrerUsername: referrer.username, earned };
+    // Nothing is paid at claim time. A pending $0.05 is confirmed only
+    // after the referred user is active on 3 different days.
+    return {
+      accepted: true,
+      referralId: result.id,
+      referrerUsername: referrer.username,
+      earned: 0,
+      earningStatus: result.earningStatus,
+      pendingAmount: result.earningStatus === 'pending' ? result.earningAmount : 0,
+    };
   } catch (err: any) {
     if (err?.code === 'P2002') {
       return { accepted: false, reason: 'REFERRAL_ALREADY_CLAIMED' as const };
     }
     throw err;
   }
+}
+
+
+/**
+ * Count one active day for a referred user and confirm a pending
+ * referral earning once 3 different active days are reached.
+ * Safe to call on every app open: same-day calls change nothing, and
+ * confirmation runs in one transaction so it can never pay twice.
+ */
+export async function recordReferralActivity(referredUserId: string, day?: string) {
+  const today = day ?? new Date().toISOString().slice(0, 10);
+  const referral = await prisma.referral.findUnique({
+    where: { referredUserId },
+    select: { id: true, referrerId: true, earningStatus: true, earningAmount: true, activeDays: true, lastActiveDay: true },
+  });
+  if (!referral || referral.earningStatus !== 'pending') return { confirmed: false };
+  if (referral.lastActiveDay === today) return { confirmed: false };
+
+  const activeDays = referral.activeDays + 1;
+  if (activeDays < REFERRAL_ACTIVE_DAYS_REQUIRED) {
+    await prisma.referral.update({
+      where: { id: referral.id },
+      data: { activeDays, lastActiveDay: today },
+    });
+    return { confirmed: false, activeDays };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.referral.updateMany({
+      where: { id: referral.id, earningStatus: 'pending' },
+      data: {
+        activeDays,
+        lastActiveDay: today,
+        earningStatus: 'confirmed',
+        earningReason: 'ACTIVE_3_DAYS',
+        earningConfirmedAt: new Date(),
+      },
+    });
+    if (updated.count !== 1) return;
+    await tx.earning.create({
+      data: {
+        userId: referral.referrerId,
+        amount: referral.earningAmount,
+        type: 'referral',
+        referenceId: referral.id,
+      },
+    });
+    await tx.user.update({
+      where: { id: referral.referrerId },
+      data: { walletBalance: { increment: referral.earningAmount } },
+    });
+  });
+  return { confirmed: true, activeDays };
 }

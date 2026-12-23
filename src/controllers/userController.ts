@@ -10,7 +10,7 @@ import { FREE_MONTH_REQUEST_REASON } from '../config/verification';
 import { uploadToR2, deleteFromR2 } from '../config/r2';
 import { z } from 'zod';
 import { REPORT_DETAILS_REQUIRED_MESSAGE } from '../services/moderationService';
-import { claimReferral, getMyReferralInfo, getLeaderboard, LeaderboardCategory } from '../services/referralService';
+import { claimReferral, getMyReferralInfo, getLeaderboard, LeaderboardCategory, recordReferralActivity } from '../services/referralService';
 import { getDashboardStats } from '../services/dashboardService';
 import { uploadAvatarWithCopies } from '../services/avatarUploadService';
 
@@ -74,7 +74,11 @@ export async function claimMyReferral(req: Request, res: Response, next: NextFun
   try {
     const rawInstallReferrer = typeof req.body?.installReferrer === 'string' ? req.body.installReferrer : '';
     const deviceFingerprint = typeof req.body?.deviceFingerprint === 'string' ? req.body.deviceFingerprint : '';
-    const data = await claimReferral(req.user!.id, rawInstallReferrer, deviceFingerprint);
+    const cfCountry = req.headers['cf-ipcountry'];
+    const headerCountry = typeof cfCountry === 'string' && /^[A-Z]{2}$/.test(cfCountry) ? cfCountry : null;
+    const geoCountry = lookupLocation(extractRequestMeta(req).ipAddress).country;
+    const ipCountry = headerCountry ?? (typeof geoCountry === 'string' && /^[A-Z]{2}$/.test(geoCountry) ? geoCountry : null);
+    const data = await claimReferral(req.user!.id, rawInstallReferrer, deviceFingerprint, ipCountry);
     sendSuccess(res, data);
   } catch (err) { next(err); }
 }
@@ -100,6 +104,8 @@ export async function getMyDashboard(req: Request, res: Response, next: NextFunc
     });
     if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
 
+    // Count today as an active day for any pending referral earning.
+    await recordReferralActivity(req.user!.id).catch(() => undefined);
     const referralInfo = await getMyReferralInfo(req.user!.id);
     const referrals = referralInfo.count;
     const requiredReferrals = 25;
@@ -142,8 +148,9 @@ export async function getMyDashboard(req: Request, res: Response, next: NextFunc
         requiredReferrals,
         progress: Math.min(100, Math.round((referrals / requiredReferrals) * 100)),
         referralLink: referralInfo.referralLink,
-        earningPerReferral: 0,
+        earningPerReferral: referralInfo.referralEarning.eligible ? referralInfo.referralEarning.perReferral : 0,
         freeReferrals: requiredReferrals,
+        referralEarning: referralInfo.referralEarning,
       },
       stats,
     });

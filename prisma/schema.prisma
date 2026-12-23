@@ -1051,6 +1051,18 @@ model Referral {
   referredUserId    String   @unique @map("referred_user_id")
   deviceFingerprint String   @unique @map("device_fingerprint")
   installReferrer   String?  @db.VarChar(1000) @map("install_referrer")
+  // Referral earning (2026-12-23): BD/US referrers earn $0.05 from
+  // referral 26, pending until the referred user is active 3 days.
+  // Status: none | pending | hold | confirmed.
+  earningStatus     String   @default("none") @db.VarChar(20) @map("earning_status")
+  earningAmount     Float    @default(0) @map("earning_amount")
+  earningReason     String?  @db.VarChar(60) @map("earning_reason")
+  referrerCountry   String?  @db.VarChar(60) @map("referrer_country")
+  referredCountry   String?  @db.VarChar(60) @map("referred_country")
+  ipCountry         String?  @db.VarChar(2) @map("ip_country")
+  activeDays        Int      @default(0) @map("active_days")
+  lastActiveDay     String?  @db.VarChar(10) @map("last_active_day")
+  earningConfirmedAt DateTime? @map("earning_confirmed_at")
   createdAt         DateTime @default(now()) @map("created_at")
 
   referrer     User @relation("ReferralsMade", fields: [referrerId], references: [id], onDelete: Cascade)
