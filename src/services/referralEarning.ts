@@ -1,10 +1,10 @@
 import { normalizeCountry } from '../utils/country';
 
-// Referral earning (owner order 2026-12-23): only Bangladesh and USA
-// referrers earn. The first 25 referrals pay nothing; from referral 26
+// Referral earning (owner order 2026-12-23): Bangladesh, USA, India, UK, Saudi Arabia,
+// UAE and Canada referrers earn. The first 25 referrals pay nothing; from referral 26
 // each referral earns $0.05, confirmed after the referred user is
 // active on 3 different days. Country names are never shown in the UI.
-export const REFERRAL_EARNING_COUNTRIES = new Set(['BD', 'US']);
+export const REFERRAL_EARNING_COUNTRIES = new Set(['BD', 'US', 'IN', 'GB', 'SA', 'AE', 'CA']);
 export const REFERRAL_FREE_COUNT = 25;
 export const REFERRAL_EARNING_AMOUNT = 0.05;
 export const REFERRAL_ACTIVE_DAYS_REQUIRED = 3;
@@ -25,8 +25,8 @@ export function isReferralEarningCountry(raw?: string | null): boolean {
 /**
  * Decide the earning state for one new referral.
  * - Referrals 1-25 never pay.
- * - Only BD/US referrers earn.
- * - The referred signup must also look BD/US: account country and IP
+ * - Only eligible-country referrers earn.
+ * - The referred signup must also look eligible-country: account country and IP
  *   country must agree. Missing IP country or a mismatch (possible
  *   VPN) puts the earning on hold; the referral itself still counts.
  */
