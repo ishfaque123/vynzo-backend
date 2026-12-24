@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { ApiError } from '../middleware/errorHandler';
 import { env } from '../config/env';
+import { dailyLimitWindow, resolveDailyLimitTimezone } from '../utils/dailyLimitDay';
 import { deleteFromR2 } from '../config/r2';
 import { getFriendStatus } from './followService';
 import { isEitherBlocked } from './blockService';
@@ -236,11 +237,11 @@ export async function deleteReelComment(userId: string, commentId: string) {
 
 export async function getReelsConfig() { return { enabled: env.reelsEnabled, maxDurationSec: env.reelMaxDurationSec, dailyLimit: env.reelDailyLimit }; }
 
-export async function createReel(userId: string, data: { videoUrl: string; caption?: string; durationSec: number; thumbnailUrl?: string; category?: string }) {
+export async function createReel(userId: string, data: { clientTimezone?: string | null; videoUrl: string; caption?: string; durationSec: number; thumbnailUrl?: string; category?: string }) {
   if (!env.reelsEnabled) throw new ApiError(403, 'REELS_DISABLED', 'Reels are currently unavailable.');
   if (!Number.isInteger(data.durationSec) || data.durationSec <= 0 || data.durationSec > env.reelMaxDurationSec) throw new ApiError(400, 'INVALID_DURATION', `Reel duration must be between 1 and ${env.reelMaxDurationSec} seconds.`);
-  // Daily limit (owner order 2026-11-30): 1 reel per user per rolling
-  // 24 hours. Count + insert run in one Serializable transaction so two
+  // Daily limit (owner orders 2026-11-30, 2026-12-24): 1 reel per user per user-local calendar day, resetting at 00:00 user time (not rolling
+  // 24 hours). Count + insert run in one Serializable transaction so two
   // simultaneous submits cannot both slip under the limit.
   // A Serializable transaction can still fail with P2034 when two
   // submits race (double-tap): the loser must not surface a 500. Retry
@@ -252,10 +253,12 @@ export async function createReel(userId: string, data: { videoUrl: string; capti
   // never 500.
   let reel: Prisma.ReelGetPayload<{}> | null = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
+    const limitUser = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
+    const limitTimezone = resolveDailyLimitTimezone(data.clientTimezone, limitUser?.country).timezone;
     try {
       reel = await prisma.$transaction(async (tx) => {
-        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-        const recentCount = await tx.reel.count({ where: { userId, createdAt: { gt: oneDayAgo } } });
+        const { start, end } = dailyLimitWindow(limitTimezone);
+        const recentCount = await tx.reel.count({ where: { userId, createdAt: { gte: start, lt: end } } });
         if (recentCount >= env.reelDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
         return tx.reel.create({ data: { userId, videoUrl: data.videoUrl, caption: data.caption, durationSec: data.durationSec, thumbnailUrl: data.thumbnailUrl, category: data.category || null } });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -1368,10 +1371,14 @@ export async function deleteReel(userId: string, reelId: string) {
   return { deleted: true };
 }
 
-export async function getMyDailyReelStatus(userId: string) {
-  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const count = await prisma.reel.count({ where: { userId, createdAt: { gt: oneDayAgo } } });
-  return { postedToday: count, remaining: Math.max(0, env.reelDailyLimit - count) };
+export async function getMyDailyReelStatus(userId: string, clientTimezone?: string | null) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
+  const { timezone } = resolveDailyLimitTimezone(clientTimezone, user?.country);
+  const { start, end } = dailyLimitWindow(timezone);
+  // User-local calendar day: the limit resets at 00:00 user time, not
+  // 24 hours after the previous reel.
+  const count = await prisma.reel.count({ where: { userId, createdAt: { gte: start, lt: end } } });
+  return { postedToday: count, remaining: Math.max(0, env.reelDailyLimit - count), resetsAt: end.toISOString(), timezone };
 }
 
 export async function getReelById(reelId: string, currentUserId: string | null) {

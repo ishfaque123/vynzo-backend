@@ -5,8 +5,10 @@ import {
   STRIKE_BOOST_HOURS,
   STRIKE_COINS_PER_DAY,
   STRIKE_CYCLE_DAYS,
-  STRIKE_TIMEZONE,
 } from '../config/strike';
+import { pkDay, addDays } from '../utils/pakistanDay';
+
+export { pkDay, addDays };
 
 // Strike (7-day daily streak) + Coins (owner order 2026-12-04).
 // Every day the user taps Claim on /strike and earns the day's Coins
@@ -60,26 +62,6 @@ export interface StrikeStatus {
   // Coins 1 Hour"). The Strike page shows it as "200 Coins = 1-hour
   // Boost".
   boostHours: number;
-}
-
-// 'YYYY-MM-DD' in Asia/Karachi for the given instant.
-export function pkDay(date: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: STRIKE_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
-}
-
-// Add (or subtract) whole days to a 'YYYY-MM-DD' string. Parsed as a
-// UTC date so the arithmetic never crosses a daylight-saving boundary
-// (Asia/Karachi has no DST, but the UTC parse keeps this correct even
-// if the timezone ever changes).
-export function addDays(dayStr: string, offset: number): string {
-  const d = new Date(`${dayStr}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + offset);
-  return d.toISOString().slice(0, 10);
 }
 
 const strikeSelect = {

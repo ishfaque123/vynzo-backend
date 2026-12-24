@@ -51,7 +51,7 @@ export async function createReelHandler(req: Request, res: Response, next: NextF
     // video is compressed, thumbnailed and uploaded to R2, so a blocked
     // user burns no storage or upload time. The service re-checks inside
     // the create transaction, which is the authoritative enforcement.
-    const reelStatus = await getMyDailyReelStatus(req.user!.id);
+    const reelStatus = await getMyDailyReelStatus(req.user!.id, req.get('x-timezone'));
     if (reelStatus.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.reelDailyLimit} reel${env.reelDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
     const videoFilter = filter && filter !== 'normal' ? filter : undefined;
     const overlayText = typeof textOverlay === 'string' ? textOverlay.trim().slice(0, 100) : '';
@@ -99,7 +99,7 @@ export async function createReelHandler(req: Request, res: Response, next: NextF
           }
         }
       }
-      sendSuccess(res, { reel: await createReel(req.user!.id, { videoUrl, caption, durationSec, thumbnailUrl, category}) }, 201);
+      sendSuccess(res, { reel: await createReel(req.user!.id, { videoUrl, caption, durationSec, thumbnailUrl, category, clientTimezone: req.get('x-timezone') }) }, 201);
     } catch (err) {
       if (videoUrl) await deleteFromR2(videoUrl).catch(() => {});
       if (thumbnailUrl) await deleteFromR2(thumbnailUrl).catch(() => {});
@@ -145,7 +145,7 @@ export async function getPublicReelsHandler(req: Request, res: Response, next: N
   } catch (err) { next(err); }
 }
 export async function deleteReelHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await deleteReel(req.user!.id, req.params.id)); } catch (err) { next(err); } }
-export async function getMyReelStatusHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await getMyDailyReelStatus(req.user!.id)); } catch (err) { next(err); } }
+export async function getMyReelStatusHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await getMyDailyReelStatus(req.user!.id, req.get('x-timezone'))); } catch (err) { next(err); } }
 export async function addReelCommentHandler(req: Request, res: Response, next: NextFunction) { try { const content = typeof req.body?.content === 'string' ? req.body.content : ''; const parentCommentId = typeof req.body?.parentCommentId === 'string' && req.body.parentCommentId.trim() ? req.body.parentCommentId.trim() : undefined; sendSuccess(res, { comment: await addReelComment(req.user!.id, req.params.id, content, parentCommentId) }, 201); } catch (err) { next(err); } }
 export async function getReelCommentsHandler(req: Request, res: Response, next: NextFunction) {
   try {

@@ -31,7 +31,7 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
     // photo is compressed and uploaded to R2, so a blocked user burns no
     // storage or upload time. The service re-checks inside the create
     // transaction, which is the authoritative enforcement.
-    const postStatus = await getMyDailyPostStatus(req.user!.id);
+    const postStatus = await getMyDailyPostStatus(req.user!.id, req.get('x-timezone'));
     if (postStatus.remaining <= 0) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
     let imageUrl: string | undefined;
     let imageDimensions: { width: number; height: number } | null = null;
@@ -72,13 +72,13 @@ export async function createPostHandler(req: Request, res: Response, next: NextF
         throw new ApiError(400, 'INVALID_TAG_IDS', 'Tagged users must be a JSON array of user IDs.');
       }
     }
-    const post = await createPost(req.user!.id, content.trim(), imageUrl, visibility || 'public', tagIds, commentAudience || 'everyone', backgroundStyle, location, { imageDimensions });
+    const post = await createPost(req.user!.id, content.trim(), imageUrl, visibility || 'public', tagIds, commentAudience || 'everyone', backgroundStyle, location, { imageDimensions, clientTimezone: req.get('x-timezone') });
     sendSuccess(res, { post }, 201);
   } catch (err) { next(err); }
 }
 
 export async function getMyPostStatusHandler(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await getMyDailyPostStatus(req.user!.id)); } catch (err) { next(err); }
+  try { sendSuccess(res, await getMyDailyPostStatus(req.user!.id, req.get('x-timezone'))); } catch (err) { next(err); }
 }
 
 export async function getFeedHandler(req: Request, res: Response, next: NextFunction) {

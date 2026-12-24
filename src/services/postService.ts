@@ -9,6 +9,7 @@ import { awardAchievement } from './achievementService';
 import { isSameCountry, normalizeCountry } from '../utils/country';
 import { thumbUrlForUrl, mediumUrlForUrl } from './imageCompressService';
 import { env } from '../config/env';
+import { dailyLimitWindow, resolveDailyLimitTimezone } from '../utils/dailyLimitDay';
 import { getActiveBoostPostIds, getActiveBoostPostInfo, boostButtonFor, getStaleViewedPostIds, getViewerBoostAffinities, orderBoostIdsForViewer } from './boostService';
 
 function toAuthorDTO(user: any) {
@@ -233,18 +234,23 @@ async function getAiUserIds(): Promise<Set<string>> {
   return ids;
 }
 
-export async function getMyDailyPostStatus(userId: string) {
-  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+export async function getMyDailyPostStatus(userId: string, clientTimezone?: string | null) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
+  const { timezone } = resolveDailyLimitTimezone(clientTimezone, user?.country);
+  const { start, end } = dailyLimitWindow(timezone);
   // Only posts the user composed count (originalPostId null). Reposts
   // (shares) are a different action and never consume the daily post.
-  const count = await prisma.post.count({ where: { userId, originalPostId: null, createdAt: { gt: oneDayAgo } } });
-  return { postedToday: count, remaining: Math.max(0, env.postDailyLimit - count) };
+  // The window is the user-local calendar day: the limit resets at
+  // 00:00 in the user timezone, not 24 hours after the previous post.
+  const count = await prisma.post.count({ where: { userId, originalPostId: null, createdAt: { gte: start, lt: end } } });
+  return { postedToday: count, remaining: Math.max(0, env.postDailyLimit - count), resetsAt: end.toISOString(), timezone };
 }
 
-export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { systemAnnouncement?: boolean; imageDimensions?: { width: number; height: number } | null }) {
+export async function createPost(userId: string, content: string, imageUrl?: string, visibility: 'public' | 'private' = 'public', taggedUserIds: string[] = [], commentAudience: 'everyone' | 'followers' | 'only_me' = 'everyone', backgroundStyle?: 'sunset' | 'ocean' | 'violet' | 'mint' | 'peach' | 'night' | 'rose' | 'sky', location?: string, opts?: { clientTimezone?: string | null; systemAnnouncement?: boolean; imageDimensions?: { width: number; height: number } | null }) {
   const limitedTaggedUserIds = [...new Set(taggedUserIds)].slice(0, 2);
-  // Daily limit (owner order 2026-11-30): 1 composed post per user per
-  // rolling 24 hours, same window as the reel limit. Count + insert run
+  // Daily limit (owner orders 2026-11-30, 2026-12-24): 1 composed post
+  // per user per user-local calendar day, resetting at 00:00 in the user timezone
+  // (not rolling 24 hours), same window as the reel limit. Count + insert run
   // in one Serializable transaction so two simultaneous submits cannot
   // both slip under the limit. The limit applies to EVERYONE — humans
   // and AI agent accounts alike (owner order 2026-12-01: AI posts were
@@ -263,11 +269,13 @@ export async function createPost(userId: string, content: string, imageUrl?: str
   // successful post, so the answer is 429 DAILY_LIMIT_REACHED, never 500.
   let post: Prisma.PostGetPayload<{ include: typeof includeShape }> | null = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
+    const limitUser = opts?.systemAnnouncement ? null : await prisma.user.findUnique({ where: { id: userId }, select: { country: true } });
+    const limitTimezone = resolveDailyLimitTimezone(opts?.clientTimezone, limitUser?.country).timezone;
     try {
       post = await prisma.$transaction(async (tx) => {
         if (!opts?.systemAnnouncement) {
-          const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-          const recentCount = await tx.post.count({ where: { userId, originalPostId: null, createdAt: { gt: oneDayAgo } } });
+          const { start, end } = dailyLimitWindow(limitTimezone);
+          const recentCount = await tx.post.count({ where: { userId, originalPostId: null, createdAt: { gte: start, lt: end } } });
           if (recentCount >= env.postDailyLimit) throw new ApiError(429, 'DAILY_LIMIT_REACHED', `You can only post ${env.postDailyLimit} post${env.postDailyLimit === 1 ? '' : 's'} per day. Try again later.`);
         }
         return tx.post.create({
