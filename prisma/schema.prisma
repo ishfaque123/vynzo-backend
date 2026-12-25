@@ -1408,3 +1408,45 @@ model AIAgent {
 
   @@map("ai_agents")
 }
+
+// House ad campaigns (owner order 2026-12-26): AdSense-style
+// Sponsored banners shown in the home feed. A campaign targets one
+// country and stops automatically when viewCount reaches viewCap.
+// Created with additive SQL on EC2, never prisma db push.
+model HouseAd {
+  id            String        @id @default(uuid())
+  title         String        @db.VarChar(200)
+  body          String?       @db.VarChar(500)
+  imageUrl      String        @map("image_url") @db.VarChar(500)
+  linkUrl       String        @map("link_url") @db.VarChar(500)
+  buttonText    String        @default("Learn More") @map("button_text") @db.VarChar(40)
+  sponsorName   String        @map("sponsor_name") @db.VarChar(100)
+  targetCountry String        @map("target_country") @db.VarChar(2)
+  viewCap       Int           @map("view_cap")
+  viewCount     Int           @default(0) @map("view_count")
+  isActive      Boolean       @default(true) @map("is_active")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  views         HouseAdView[]
+
+  @@index([isActive, createdAt])
+  @@map("house_ads")
+}
+
+// One counted house ad view. At most one per viewer per hour
+// (hourBucket = floor(unixMillis / 3_600_000)); the unique index
+// makes the guard race-safe, the same pattern as BoostLinkClick.
+// viewerKey is "u:<userId>" signed in, or "g:<sha256 ip+agent>"
+// for guests. Refreshing inside the hour inserts nothing.
+model HouseAdView {
+  id         String   @id @default(uuid())
+  adId       String   @map("ad_id")
+  viewerKey  String   @map("viewer_key") @db.VarChar(80)
+  hourBucket Int      @map("hour_bucket")
+  viewedAt   DateTime @default(now()) @map("viewed_at")
+
+  ad HouseAd @relation(fields: [adId], references: [id], onDelete: Cascade)
+
+  @@unique([adId, viewerKey, hourBucket])
+  @@index([adId, viewedAt])
+  @@map("house_ad_views")
+}

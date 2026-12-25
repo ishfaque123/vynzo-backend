@@ -39,6 +39,7 @@ import videoGenRoutes from './routes/videoGenRoutes';
 import aiAssistantRoutes from './routes/aiAssistantRoutes';
 import suggestionRoutes from './routes/suggestionRoutes';
 import friendRequestRoutes from './routes/friendRequestRoutes';
+import houseAdRoutes from './routes/houseAdRoutes';
 
 export const app = express();
 
@@ -109,6 +110,7 @@ app.use('/api/video-gen', videoGenRoutes);
 app.use('/api/ai-assistant', aiAssistantRoutes);
 app.use('/api/suggestions', suggestionRoutes);
 app.use('/api/friend-requests', friendRequestRoutes);
+app.use('/api/house-ads', houseAdRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
