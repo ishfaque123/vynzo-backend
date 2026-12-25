@@ -1424,9 +1424,12 @@ model HouseAd {
   targetCountry String        @map("target_country") @db.VarChar(2)
   viewCap       Int           @map("view_cap")
   viewCount     Int           @default(0) @map("view_count")
+  clickCap      Int           @default(50) @map("click_cap")
+  clickCount    Int           @default(0) @map("click_count")
   isActive      Boolean       @default(true) @map("is_active")
   createdAt     DateTime      @default(now()) @map("created_at")
   views         HouseAdView[]
+  clicks        HouseAdClick[]
 
   @@index([isActive, createdAt])
   @@map("house_ads")
@@ -1449,4 +1452,22 @@ model HouseAdView {
   @@unique([adId, viewerKey, hourBucket])
   @@index([adId, viewedAt])
   @@map("house_ad_views")
+}
+
+// One counted house ad click. Same guard as views: at most one per
+// viewer per hour, unique index makes it race-safe. The ad stops
+// when clickCount reaches clickCap (50) or viewCount reaches
+// viewCap (1000), whichever comes first.
+model HouseAdClick {
+  id         String   @id @default(uuid())
+  adId       String   @map("ad_id")
+  viewerKey  String   @map("viewer_key") @db.VarChar(80)
+  hourBucket Int      @map("hour_bucket")
+  clickedAt  DateTime @default(now()) @map("clicked_at")
+
+  ad HouseAd @relation(fields: [adId], references: [id], onDelete: Cascade)
+
+  @@unique([adId, viewerKey, hourBucket])
+  @@index([adId, clickedAt])
+  @@map("house_ad_clicks")
 }

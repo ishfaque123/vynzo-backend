@@ -6,7 +6,9 @@ import { normalizeCountry } from '../utils/country';
 // House ad system (owner order 2026-12-26): AdSense-style Sponsored
 // banner inside the home feed. Not a user post. First campaign is a
 // movie trailer banner shown only to viewers in Pakistan, and it
-// stops automatically once its counted views reach the view cap.
+// stops automatically once its counted views reach the view cap
+// (1000) or its counted clicks reach the click cap (50), whichever
+// comes first (owner order 2026-12-26).
 //
 // View counting is honest: at most one counted view per viewer per
 // hour. The unique index on (ad_id, viewer_key, hour_bucket) makes
@@ -43,6 +45,8 @@ interface HouseAdRow {
   target_country: string;
   view_cap: number;
   view_count: number;
+  click_cap: number;
+  click_count: number;
 }
 
 function ipCountry(req: Request): string | null {
@@ -88,9 +92,10 @@ async function activeAdRow(): Promise<HouseAdRow | null> {
   try {
     const rows = await prisma.$queryRaw<HouseAdRow[]>`
       SELECT id, title, body, image_url, link_url, button_text,
-             sponsor_name, target_country, view_cap, view_count
+             sponsor_name, target_country, view_cap, view_count,
+             click_cap, click_count
       FROM house_ads
-      WHERE is_active = 1 AND view_count < view_cap
+      WHERE is_active = 1 AND view_count < view_cap AND click_count < click_cap
       ORDER BY created_at ASC
       LIMIT 1`;
     return rows[0] ?? null;
@@ -146,7 +151,7 @@ export async function recordHouseAdView(
         UPDATE house_ads
         SET view_count = view_count + 1,
             is_active = CASE WHEN view_count + 1 >= view_cap THEN 0 ELSE is_active END
-        WHERE id = ${adId} AND view_count < view_cap`;
+        WHERE id = ${adId} AND view_count < view_cap AND click_count < click_cap`;
       if (updated === 0) {
         return { counted: false, viewCount: ad.view_cap };
       }
@@ -156,5 +161,51 @@ export async function recordHouseAdView(
     });
   } catch {
     return { counted: false, viewCount: null };
+  }
+}
+
+export async function recordHouseAdClick(
+  req: Request,
+  adId: string,
+): Promise<{ counted: boolean; clickCount: number | null }> {
+  const ad = await activeAdRow();
+  if (!ad || ad.id !== adId) return { counted: false, clickCount: null };
+
+  const country = await viewerCountry(req);
+  if (country !== ad.target_country.toUpperCase()) {
+    return { counted: false, clickCount: ad.click_count };
+  }
+
+  const hourBucket = Math.floor(Date.now() / 3_600_000);
+  const key = viewerKey(req);
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      // Claim one counted click for this viewer in this hour, the
+      // same guard as views. Repeated clicking inside the hour
+      // inserts nothing and the counter does not move.
+      const inserted = await tx.$executeRaw`
+        INSERT IGNORE INTO house_ad_clicks (id, ad_id, viewer_key, hour_bucket)
+        VALUES (UUID(), ${adId}, ${key}, ${hourBucket})`;
+      if (inserted === 0) {
+        return { counted: false, clickCount: ad.click_count };
+      }
+      // Atomic cap guard: the counter can never pass the click cap,
+      // even when two viewers race for the last click. Reaching the
+      // click cap deactivates the ad, same as reaching the view cap.
+      const updated = await tx.$executeRaw`
+        UPDATE house_ads
+        SET click_count = click_count + 1,
+            is_active = CASE WHEN click_count + 1 >= click_cap THEN 0 ELSE is_active END
+        WHERE id = ${adId} AND click_count < click_cap AND view_count < view_cap`;
+      if (updated === 0) {
+        return { counted: false, clickCount: ad.click_cap };
+      }
+      const rows = await tx.$queryRaw<{ click_count: number }[]>`
+        SELECT click_count FROM house_ads WHERE id = ${adId} LIMIT 1`;
+      return { counted: true, clickCount: rows[0]?.click_count ?? null };
+    });
+  } catch {
+    return { counted: false, clickCount: null };
   }
 }
