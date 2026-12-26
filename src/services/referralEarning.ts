@@ -1,10 +1,11 @@
 import { normalizeCountry } from '../utils/country';
 
-// Referral earning (owner order 2026-12-23): Bangladesh, USA, India, UK, Saudi Arabia,
-// UAE and Canada referrers earn. The first 25 referrals pay nothing; from referral 26
-// each referral earns $0.05, confirmed after the referred user is
-// active on 3 different days. Country names are never shown in the UI.
-export const REFERRAL_EARNING_COUNTRIES = new Set(['BD', 'US', 'IN', 'GB', 'SA', 'AE', 'CA']);
+// Referral earning (owner order 2026-12-26): USA, UK, Saudi Arabia, UAE,
+// Canada, Germany, Australia and Netherlands referrers earn. Bangladesh and
+// India were removed the same day. The first 25 referrals pay nothing; from
+// referral 26 each referral earns $0.05, confirmed after the referred user
+// is active on 3 different days. Country names are never shown in the UI.
+export const REFERRAL_EARNING_COUNTRIES = new Set(['US', 'GB', 'SA', 'AE', 'CA', 'DE', 'AU', 'NL']);
 export const REFERRAL_FREE_COUNT = 25;
 export const REFERRAL_EARNING_AMOUNT = 0.05;
 export const REFERRAL_ACTIVE_DAYS_REQUIRED = 3;

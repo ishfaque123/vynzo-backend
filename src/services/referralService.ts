@@ -10,9 +10,10 @@ import {
 } from './referralEarning';
 
 // Referrals are the monetization gate (25 referrals unlock earning).
-// Owner order 2026-12-23: Bangladesh and USA referrers also earn $0.05
-// per referral from referral 26, confirmed after the referred user is
-// active on 3 different days. Other countries earn nothing here.
+// Owner order 2026-12-26: eligible-country referrers (see
+// referralEarning.ts) earn $0.05 per referral from referral 26, confirmed
+// after the referred user is active on 3 different days. Other countries
+// earn nothing here.
 
 function extractReferralUsername(raw: string): string | null {
   const value = raw.trim();
