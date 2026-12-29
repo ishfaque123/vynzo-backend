@@ -1278,8 +1278,12 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     const iFollow = followingSet2.has(r.userId);
     const theyFollow = followerSet.has(r.userId);
     const friendStatus = isMine ? 'self' : iFollow && theyFollow ? 'friends' : iFollow ? 'following' : theyFollow ? 'follow_back' : 'none';
-    const author = r.user ? { id: r.user.id, username: (r.user as any).username || '', displayName: ((r.user as any).displayName || '').trim(), profilePictureUrl: (r.user as any).profilePictureUrl || null, isVerified: !!(r.user as any).isVerified } : null;
-    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: (r as any)._count?.likes || 0, commentCount: (r as any)._count?.comments || 0, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: likedReelIdSet.has(r.id), favorited: favoritedReelIdSet.has(r.id), isMine, isBoosted: boostedReelIds.has(r.id) || boostInfo.has(r.id), boostButton: boostButtonFor(boostInfo.get(r.id)), friendStatus, shareCode: shareCodeMap.get(r.id) ?? null };
+    const author = r.user ? { id: r.user.id, username: (r.user as any).username || '', displayName: ((r.user as any).displayName || '').trim(), profilePictureUrl: (r.user as any).profilePictureUrl || null, isVerified: !!(r.user as any).isVerified, city: (r.user as any).city || null } : null;
+    // Same-city flag for the home Feed (owner order 2026-12-29: Feed
+    // reels only from referrals and same-city creators). Empty city
+    // never counts as a match.
+    const sameCity = !!(currentUser?.city && (r.user as any)?.city && currentUser.city.trim().toLowerCase() === String((r.user as any).city).trim().toLowerCase());
+    return { id: r.id, videoUrl: r.videoUrl, thumbnailUrl: r.thumbnailUrl, caption: r.caption, category: (r as any).category || null, durationSec: r.durationSec, createdAt: r.createdAt, userId: r.userId, author, likeCount: (r as any)._count?.likes || 0, commentCount: (r as any)._count?.comments || 0, viewCount: viewCounts.get(r.id) || 0, shareCount: shareCountMap.get(r.id) ?? 0, liked: likedReelIdSet.has(r.id), favorited: favoritedReelIdSet.has(r.id), isMine, isBoosted: boostedReelIds.has(r.id) || boostInfo.has(r.id), boostButton: boostButtonFor(boostInfo.get(r.id)), friendStatus, sameCity, shareCode: shareCodeMap.get(r.id) ?? null };
   });
   return { reels: reelsWithStatus, hasMore: excludeSet.size ? rankedPageLength < total : safeOffset + rankedPageLength < total };
 }
