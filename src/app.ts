@@ -40,6 +40,7 @@ import aiAssistantRoutes from './routes/aiAssistantRoutes';
 import suggestionRoutes from './routes/suggestionRoutes';
 import friendRequestRoutes from './routes/friendRequestRoutes';
 import houseAdRoutes from './routes/houseAdRoutes';
+import issueReportRoutes from './routes/issueReportRoutes';
 
 export const app = express();
 
@@ -111,6 +112,7 @@ app.use('/api/ai-assistant', aiAssistantRoutes);
 app.use('/api/suggestions', suggestionRoutes);
 app.use('/api/friend-requests', friendRequestRoutes);
 app.use('/api/house-ads', houseAdRoutes);
+app.use('/api/issue-reports', issueReportRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
