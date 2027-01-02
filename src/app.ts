@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/errorHandler';
 import { notFound } from './middleware/notFound';
 import { verifyOrigin } from './middleware/verifyOrigin';
 import { globalLimiter } from './middleware/rateLimiter';
+import { impersonationReadOnly } from './middleware/impersonationReadOnly';
 import { sendSuccess } from './utils/ApiResponse';
 import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
@@ -76,6 +77,8 @@ app.use(express.json({ limit: '2mb' }));
 app.use('/api/payfast', payfastCallbackRoutes);
 app.use(verifyOrigin);
 app.use(globalLimiter);
+// Admin "View as user" sessions are read-only; guard every API route.
+app.use(impersonationReadOnly);
 
 app.get('/api/health', (_req, res) => {
   sendSuccess(res, { status: 'ok', environment: env.nodeEnv });

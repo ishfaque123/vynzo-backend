@@ -124,6 +124,7 @@ export function initSocketServer(httpServer: HttpServer) {
       if (!token) return next(new Error('NOT_AUTHENTICATED'));
 
       const payload = verifyToken(token);
+      if (payload.isImpersonation) return next(new Error('READ_ONLY_VIEW'));
       const user = await prisma.user.findUnique({ where: { id: payload.userId } });
       if (!user || user.accountStatus !== 'active') return next(new Error('NOT_AUTHENTICATED'));
 

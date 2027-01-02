@@ -11,20 +11,23 @@ import {
 import { requestEmailVerification, consumeEmailVerification } from '../services/emailVerificationService';
 import { extractRequestMeta } from '../services/deviceSessionService';
 import { getGoogleAuthUrl } from '../config/googleAuth';
-import { toPrivateProfile } from '../services/userService';
+import { toPrivateProfile, maskPrivateProfileForView } from '../services/userService';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
 import { ApiError } from '../middleware/errorHandler';
 import { logAuthFailure } from '../services/authFailureLogService';
+import { validateImpersonationSession, revokeImpersonationSession, revokeAdminImpersonations } from '../services/impersonationSessionService';
+import { verifyToken, verifyTokenAllowExpired } from '../utils/jwt';
+import { ADMIN_RESTORE_COOKIE_NAME, isImpersonationExitNoOp } from '../config/impersonation';
 
 // The API now runs on the custom api.frianzo.online domain, so the auth
 // cookies can safely be scoped to the Frianzo parent domain. This keeps the
 // browser on one consistent cookie scope instead of mixing old host-only and
 // domain-scoped session cookies.
-const AUTH_COOKIE_NAME = 'vynzo_auth_token';
+export const AUTH_COOKIE_NAME = 'vynzo_auth_token';
 const LEGACY_AUTH_COOKIE_NAME = 'vynzo_token';
 
-const COOKIE_OPTIONS = {
+export const COOKIE_OPTIONS = {
   httpOnly: true,
   secure: true,
   sameSite: 'none' as const,
@@ -224,7 +227,8 @@ export async function verifyEmailCode(req: Request, res: Response, next: NextFun
 export async function getMe(req: Request, res: Response, next: NextFunction) {
   try {
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    sendSuccess(res, { user: toPrivateProfile(user) });
+    const profile = toPrivateProfile(user);
+    sendSuccess(res, { user: req.user!.isImpersonation ? maskPrivateProfileForView(profile) : profile });
   } catch (err) {
     next(err);
   }
@@ -268,11 +272,92 @@ export async function savePublicKeyHandler(req: Request, res: Response, next: Ne
   }
 }
 
-export async function logout(_req: Request, res: Response) {
+function clearRestoreCookie(res: Response) {
+  for (const domain of [undefined, 'api.frianzo.online', '.frianzo.online']) {
+    res.clearCookie(ADMIN_RESTORE_COOKIE_NAME, { secure: true, sameSite: 'none' as const, path: '/', ...(domain ? { domain } : {}) });
+  }
+}
+
+export async function getImpersonationMe(req: Request, res: Response) {
+  const token = req.cookies?.vynzo_auth_token || req.cookies?.vynzo_token;
+  try {
+    if (!token) return sendSuccess(res, { active: !!req.cookies?.[ADMIN_RESTORE_COOKIE_NAME], needsExit: !!req.cookies?.[ADMIN_RESTORE_COOKIE_NAME], username: null, expiresAt: null });
+    const payload = verifyTokenAllowExpired(token);
+    if (!payload.isImpersonation) return sendSuccess(res, { active: false });
+    const valid = await validateImpersonationSession(payload.impersonationSessionId, payload.impersonatedBy, payload.userId, payload.impersonatedBySessionId);
+    if (!valid) return sendSuccess(res, { active: true, needsExit: true, username: null, expiresAt: null });
+    return sendSuccess(res, { active: true, needsExit: false, username: valid.target.username, displayName: valid.target.displayName, expiresAt: valid.session.expiresAt.toISOString() });
+  } catch {
+    // Expired view token but a restore cookie may remain: keep the banner
+    // and Exit visible instead of silently dropping into a dead session.
+    return sendSuccess(res, { active: !!req.cookies?.[ADMIN_RESTORE_COOKIE_NAME], needsExit: true, username: null, expiresAt: null });
+  }
+}
+
+export async function logout(req: Request, res: Response) {
+  const token = req.cookies?.vynzo_auth_token || req.cookies?.vynzo_token;
+  try {
+    if (token) {
+      const payload = verifyTokenAllowExpired(token);
+      if (payload.isImpersonation && payload.impersonatedBy) {
+        await revokeImpersonationSession({ sessionId: payload.impersonationSessionId, adminId: payload.impersonatedBy, targetUserId: payload.userId, ipAddress: req.ip, action: 'user_impersonate_logout_revoke' });
+      } else {
+        // Admin logout ends every live view session that admin started.
+        await revokeAdminImpersonations(payload.userId, req.ip);
+      }
+    }
+  } catch { /* Logout must always clear cookies, even if revocation storage is down; validation also fails closed then. */ }
   clearAuthCookies(res);
-  // Android WebView can persist cookies across app restarts. Tell the client
-  // to clear the Frianzo origin's cookies/storage as an additional logout
-  // guarantee, while the explicit Set-Cookie clears above remain in place.
+  clearRestoreCookie(res);
   res.setHeader('Clear-Site-Data', '"cookies", "storage"');
   sendSuccess(res, { loggedOut: true });
+}
+
+// Exit is deliberately reachable without authMiddleware: an expired or
+// revoked view token must never trap the admin. It revokes the server-side
+// session first, then restores the admin cookie only if that token still
+// belongs to an active superadmin. Otherwise all cookies are cleared and
+// the client sends the admin to login.
+export async function stopImpersonation(req: Request, res: Response, next: NextFunction) {
+  try {
+    const viewToken = req.cookies?.vynzo_auth_token || req.cookies?.vynzo_token;
+    const adminToken = req.cookies?.[ADMIN_RESTORE_COOKIE_NAME];
+    let viewPayload: any = null;
+    try { if (viewToken) viewPayload = verifyTokenAllowExpired(viewToken); } catch { viewPayload = null; }
+
+    // Second Exit (another tab already exited, or expiry raced in two
+    // tabs): no restore cookie and the session cookie is not a view
+    // token, so there is nothing to revoke or restore. Touch no cookies;
+    // clearing here would log out the just-restored admin session.
+    if (isImpersonationExitNoOp(adminToken, viewPayload)) {
+      return sendSuccess(res, { restored: false, loggedOut: false });
+    }
+
+    let admin: any = null;
+    if (adminToken) {
+      try {
+        const payload = verifyToken(adminToken);
+        if (!payload.isImpersonation) {
+          const row = await prisma.user.findUnique({ where: { id: payload.userId } });
+          // A remotely logged-out admin session must not be restored.
+          const loginAlive = !payload.accountSessionId || !!(await prisma.accountSession.findUnique({ where: { id: payload.accountSessionId }, select: { id: true, userId: true } }).then((s:any)=>s && s.userId===payload.userId).catch(()=>false));
+          if (row && row.accountStatus === 'active' && row.role === 'superadmin' && loginAlive) admin = row;
+        }
+      } catch { admin = null; }
+    }
+
+    if (viewPayload?.isImpersonation && viewPayload.impersonatedBy) {
+      try {
+        await revokeImpersonationSession({ sessionId: viewPayload.impersonationSessionId, adminId: viewPayload.impersonatedBy, adminUsername: admin?.username || undefined, targetUserId: viewPayload.userId, ipAddress: req.ip });
+      } catch { /* DB down also makes validation fail closed; Exit still proceeds. */ }
+    }
+
+    clearRestoreCookie(res);
+    if (!admin || !adminToken) {
+      clearAuthCookies(res);
+      return sendSuccess(res, { restored: false, loggedOut: true });
+    }
+    res.cookie(AUTH_COOKIE_NAME, adminToken, COOKIE_OPTIONS);
+    return sendSuccess(res, { restored: true, user: { id: admin.id, username: admin.username, displayName: admin.displayName } });
+  } catch (err) { next(err); }
 }

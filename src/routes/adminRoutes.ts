@@ -18,6 +18,8 @@ import {
   deleteAdminComment,
   deleteAdminReel,
   listAdminAuthFailures,
+  listAdminAuditLogs,
+  impersonateAdminUser,
   listAdminVerificationRequests,
   deleteAdminReport,
   reviewAdminVerificationRequest,
@@ -68,6 +70,8 @@ router.get('/comments', listAdminComments);
 router.delete('/comments/:commentId', deleteAdminComment);
 router.delete('/reels/:reelId', deleteAdminReel);
 router.get('/auth-failures', listAdminAuthFailures);
+router.get('/audit-logs', listAdminAuditLogs);
+router.post('/users/:userId/impersonate', impersonateAdminUser);
 router.get('/verification-requests', listAdminVerificationRequests);
 router.patch('/verification-requests/:requestId', reviewAdminVerificationRequest);
 router.get('/boost-requests', listAdminBoostRequests);

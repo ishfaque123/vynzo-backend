@@ -1331,6 +1331,43 @@ model AuthFailureLog {
   @@map("auth_failure_logs")
 }
 
+// Admin audit trail (created for the "Login as user" impersonation feature).
+// Every impersonation start/stop is recorded here with the acting admin, the
+// target user and the time. The Admin > Audit Logs page is not wired to an
+// endpoint yet; GET /api/admin/audit-logs exposes these rows for it.
+model AdminAuditLog {
+  id             String   @id @default(uuid())
+  adminId        String   @map("admin_id")
+  adminUsername  String?  @map("admin_username")
+  action         String   @db.VarChar(64)
+  targetUserId   String?  @map("target_user_id")
+  targetUsername String?  @map("target_username")
+  details        String?  @db.VarChar(1000)
+  ipAddress      String?  @map("ip_address")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([adminId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("admin_audit_logs")
+}
+
+// Server-side revocable "View as user" session. The JWT only carries this
+// row id; every request re-checks revocation, expiry and that the actor is
+// still an active superadmin and the target is still a non-staff user.
+model AdminImpersonationSession {
+  id           String    @id @default(uuid())
+  adminId      String    @map("admin_id")
+  targetUserId String    @map("target_user_id")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  @@index([adminId, revokedAt, expiresAt])
+  @@index([targetUserId, createdAt])
+  @@map("admin_impersonation_sessions")
+}
+
 model PushToken {
   id        String   @id @default(uuid())
   userId    String   @map("user_id")

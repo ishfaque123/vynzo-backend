@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../middleware/errorHandler';
 import { profileSetupSchema, profileUpdateSchema } from '../utils/validators/profileValidators';
-import { completeProfile, updateProfile, getPublicProfileByUsername, toPrivateProfile, searchUsers } from '../services/userService';
+import { completeProfile, updateProfile, getPublicProfileByUsername, toPrivateProfile, maskPrivateProfileForView, searchUsers } from '../services/userService';
 import { extractRequestMeta, lookupLocation } from '../services/deviceSessionService';
 import { reportUser } from '../services/userReportService';
 import { prisma } from '../config/prisma';
@@ -17,13 +17,14 @@ import { uploadAvatarWithCopies } from '../services/avatarUploadService';
 export async function getMyProfile(req: Request, res: Response, next: NextFunction) {
   try {
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    sendSuccess(res, { user: toPrivateProfile(user) });
+    const profile = toPrivateProfile(user);
+    sendSuccess(res, { user: req.user!.isImpersonation ? maskPrivateProfileForView(profile) : profile });
   } catch (err) { next(err); }
 }
 
 export async function getPublicProfile(req: Request, res: Response, next: NextFunction) {
   try {
-    const profile = await getPublicProfileByUsername(req.params.username, req.user?.id);
+    const profile = await getPublicProfileByUsername(req.params.username, req.user?.id, Boolean(req.user?.isImpersonation));
     sendSuccess(res, { user: profile });
   } catch (err) { next(err); }
 }
@@ -58,7 +59,7 @@ export async function patchMyProfile(req: Request, res: Response, next: NextFunc
 export async function searchUsersHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const query = (req.query.q as string) || '';
-    const users = query.length > 0 ? await searchUsers(query, req.user?.id) : [];
+    const users = query.length > 0 ? await searchUsers(query, req.user?.id, Boolean(req.user?.isImpersonation)) : [];
     sendSuccess(res, { users });
   } catch (err) { next(err); }
 }

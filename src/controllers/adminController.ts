@@ -7,6 +7,10 @@ import { createNotification } from '../services/notificationService';
 import { FREE_MONTH_DAYS, FREE_MONTH_REQUEST_REASON } from '../config/verification';
 import { getSiteSettings, updateSeoSettings } from '../services/settingsService';
 import { uploadAvatarWithCopies } from '../services/avatarUploadService';
+import { signToken, verifyToken } from '../utils/jwt';
+import { createImpersonationSession } from '../services/impersonationSessionService';
+import { AUTH_COOKIE_NAME, COOKIE_OPTIONS } from './authController';
+import { ADMIN_RESTORE_COOKIE_NAME, IMPERSONATION_TOKEN_TTL, IMPERSONATION_TOKEN_TTL_MS, IMPERSONATION_COOKIE_TTL_MS } from '../config/impersonation';
 
 const PAGE_SIZE_MAX = 50;
 
@@ -540,6 +544,93 @@ export async function listAdminAuthFailures(req: Request, res: Response, next: N
   } catch (err) {
     next(err);
   }
+}
+
+
+export async function listAdminAuditLogs(req: Request, res: Response, next: NextFunction) {
+  try {
+    if (req.user!.role !== 'superadmin') throw new ApiError(403, 'SUPERADMIN_REQUIRED', 'Only a superadmin can read audit logs.');
+    const page = pageValue(req.query.page);
+    const limit = limitValue(req.query.limit);
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const where = search
+      ? {
+          OR: [
+            { action: { contains: search } },
+            { adminUsername: { contains: search } },
+            { targetUsername: { contains: search } },
+            { details: { contains: search } },
+          ],
+        }
+      : {};
+
+    const [total, logs] = await Promise.all([
+      prisma.adminAuditLog.count({ where }),
+      prisma.adminAuditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: skipFor(page, limit),
+        take: limit,
+      }),
+    ]);
+
+    return sendSuccess(res, { logs, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// Admin "Login as user": mint a short-lived session for the target user and
+// swap the session cookie to it, so the admin sees Frianzo exactly as that
+// user sees it. The target's own password is never needed and never asked
+// for.
+//
+// Security notes:
+// - The token role always equals the target user's real role: authMiddleware
+//   reads the role from the database, never from the token, so the token
+//   itself cannot escalate privileges.
+// - Only a superadmin may impersonate another admin/superadmin account
+//   (same rule as updateAdminUserStatus), so a plain admin can never gain
+//   superadmin powers through impersonation.
+// - An already-impersonating session cannot start a second impersonation.
+// - The token lives ten minutes and is read-only (see impersonationReadOnly guard). The admin's own token is kept in a second
+//   httpOnly cookie (vynzo_admin_token) for the same hour so "Return to
+//   Admin" can restore it; JavaScript never sees either token.
+export async function impersonateAdminUser(req: Request, res: Response, next: NextFunction) {
+  try {
+    const targetId = req.params.userId;
+    const adminId = req.user!.id;
+    if (req.user!.isImpersonation) throw new ApiError(403, 'ALREADY_IMPERSONATING', 'Exit view mode before viewing another user.');
+    // Superadmin only. A normal admin can never start a view session, and
+    // nobody can view a staff account.
+    if (req.user!.role !== 'superadmin') throw new ApiError(403, 'SUPERADMIN_REQUIRED', 'Only a superadmin can view as a user.');
+    if (targetId === adminId) throw new ApiError(400, 'CANNOT_IMPERSONATE_SELF', 'You cannot view as your own account.');
+    const [admin, target] = await Promise.all([
+      prisma.user.findUnique({ where: { id: adminId }, select: { id: true, username: true, role: true, accountStatus: true } }),
+      prisma.user.findUnique({ where: { id: targetId }, select: { id: true, username: true, displayName: true, role: true, accountStatus: true } }),
+    ]);
+    if (!admin || admin.accountStatus !== 'active' || admin.role !== 'superadmin') throw new ApiError(403, 'SUPERADMIN_REQUIRED', 'Only an active superadmin can view as a user.');
+    if (!target) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
+    if (target.role === 'admin' || target.role === 'superadmin') throw new ApiError(403, 'STAFF_TARGET_BLOCKED', 'Staff accounts cannot be viewed.');
+    if (target.accountStatus !== 'active') throw new ApiError(403, 'USER_NOT_ACTIVE', 'This account is not active.');
+    const adminToken = req.cookies?.vynzo_auth_token || req.cookies?.vynzo_token;
+    if (!adminToken) throw new ApiError(401, 'NOT_AUTHENTICATED', 'Login required.');
+    // Tie the view to this exact admin login session; a token without one
+    // (pre-Devices) must sign in again rather than start an untied view.
+    let adminSessionId: string | undefined;
+    try { adminSessionId = verifyToken(adminToken).accountSessionId; } catch { adminSessionId = undefined; }
+    if (!adminSessionId) throw new ApiError(401, 'NOT_AUTHENTICATED', 'Please sign in again, then start the view.');
+
+    const expiresAt = new Date(Date.now() + IMPERSONATION_TOKEN_TTL_MS);
+    // Fail closed: session + audit rows are committed in one transaction
+    // BEFORE any cookie is set. If audit persistence fails, no view starts.
+    const session = await createImpersonationSession({ adminId, adminUsername: admin.username || undefined, targetUserId: target.id, targetUsername: target.username || undefined, expiresAt, ipAddress: req.ip });
+    const token = signToken({ userId: target.id, isImpersonation: true, impersonatedBy: adminId, impersonationSessionId: session.id, impersonatedBySessionId: adminSessionId }, IMPERSONATION_TOKEN_TTL);
+    const cookieOptions = { ...COOKIE_OPTIONS, maxAge: IMPERSONATION_COOKIE_TTL_MS };
+    res.cookie(ADMIN_RESTORE_COOKIE_NAME, adminToken, cookieOptions);
+    res.cookie(AUTH_COOKIE_NAME, token, cookieOptions);
+    return sendSuccess(res, { user: { id: target.id, username: target.username, displayName: target.displayName }, impersonation: true, expiresAt: expiresAt.toISOString() });
+  } catch (err) { next(err); }
 }
 
 

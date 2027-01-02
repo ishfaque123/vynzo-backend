@@ -86,6 +86,29 @@ export function toPrivateProfile(user: any) {
   };
 }
 
+export function maskPrivateProfileForView(profile: any) {
+  const masked: any = {
+    ...profile,
+    email: null, phone: null, dateOfBirth: null, dobChangedAt: null,
+    publicKey: null, introPrivacy: {},
+  };
+  if (profile?.intro && typeof profile.intro === 'object') {
+    masked.intro = { ...profile.intro, email: null, phone: null, dateOfBirth: null };
+  }
+  return masked;
+}
+
+// Public-profile shape in view mode: never treat the admin as the target
+// themself, and always mask the private intro keys even if the target
+// left them public. Locked fields stay hidden via normal public rules.
+export function maskPublicProfileForView(profile: any) {
+  const masked: any = { ...profile, introPrivacy: undefined };
+  if (profile?.intro && typeof profile.intro === 'object') {
+    masked.intro = { ...profile.intro, email: null, phone: null, dateOfBirth: null };
+  }
+  return masked;
+}
+
 export function toPublicProfile(
   user: any,
   friendStatus?: string,
@@ -151,7 +174,7 @@ export async function getMutualFollowers(profileUserId: string, currentUserId: s
   };
 }
 
-export async function getPublicProfileByUsername(username: string, currentUserId?: string) {
+export async function getPublicProfileByUsername(username: string, currentUserId?: string, isImpersonation = false) {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
   // Public preview (2026-12-01): this endpoint is now reachable without
@@ -173,8 +196,8 @@ export async function getPublicProfileByUsername(username: string, currentUserId
     prisma.follow.count({ where: { followerId: user.id } }),
   ]);
 
-  return toPublicProfile(user, friendStatus, {
-    isSelf: Boolean(currentUserId) && currentUserId === user.id,
+  const profile = toPublicProfile(user, friendStatus, {
+    isSelf: !isImpersonation && Boolean(currentUserId) && currentUserId === user.id,
     // Online status setting: a user who turned it off appears offline and
     // shows no last-seen time on their public profile.
     isOnline: user.showOnlineStatus === false ? false : isUserOnline(user.id),
@@ -185,6 +208,7 @@ export async function getPublicProfileByUsername(username: string, currentUserId
     followersCount,
     followingCount,
   });
+  return isImpersonation ? maskPublicProfileForView(profile) : profile;
 }
 
 // Graduated change ladder for username and display name: the first change
@@ -327,7 +351,7 @@ function searchMatchRank(user: { username: string | null; displayName: string | 
   return 4;
 }
 
-export async function searchUsers(query: string, currentUserId?: string) {
+export async function searchUsers(query: string, currentUserId?: string, isImpersonation = false) {
   const candidates = await prisma.user.findMany({
     // Suspended-author gate (2026-12-01): suspended/deactivated users
     // never appear in people search.
@@ -355,7 +379,12 @@ export async function searchUsers(query: string, currentUserId?: string) {
     return candidates
       .sort(bySearchRank)
       .slice(0, 20)
-      .map((u) => toPublicProfile(u));
+      .map((u) => {
+        const profile = toPublicProfile(u);
+        // Admin View: same mask as /api/users/:username — public-set
+        // intro phone/email/dateOfBirth never reach the admin.
+        return isImpersonation ? maskPublicProfileForView(profile) : profile;
+      });
   }
 
   const users = candidates;
@@ -403,6 +432,7 @@ export async function searchUsers(query: string, currentUserId?: string) {
                 ? 'follow_back'
                 : 'none';
 
-      return toPublicProfile(user, friendStatus);
+      const profile = toPublicProfile(user, friendStatus);
+      return isImpersonation ? maskPublicProfileForView(profile) : profile;
     });
 }

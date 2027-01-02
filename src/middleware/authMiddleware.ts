@@ -3,11 +3,12 @@ import { verifyToken } from '../utils/jwt';
 import { ApiError } from './errorHandler';
 import { prisma } from '../config/prisma';
 import { stampWelcomeBackIfEligible } from '../services/welcomeBackService';
+import { validateImpersonationSession } from '../services/impersonationSessionService';
 
 declare global {
   namespace Express {
     interface Request {
-      user?: { id: string; role: string; deviceSessionId?: string | null };
+      user?: { id: string; role: string; deviceSessionId?: string | null; isImpersonation?: boolean; impersonatedBy?: string; impersonationSessionId?: string };
     }
   }
 }
@@ -33,6 +34,11 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
       }
     }
 
+    if (payload.isImpersonation) {
+      const valid = await validateImpersonationSession(payload.impersonationSessionId, payload.impersonatedBy, payload.userId, payload.impersonatedBySessionId);
+      if (!valid) throw new ApiError(401, 'IMPERSONATION_REVOKED', 'This view session has ended.');
+    }
+
     const user = await prisma.user.findUnique({ where: { id: payload.userId }, select: { id: true, role: true, accountStatus: true, lastLoginDate: true, loginStreak: true } });
 
     if (!user || user.accountStatus !== 'active') {
@@ -45,19 +51,19 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
       throw new ApiError(401, 'NOT_AUTHENTICATED', 'Login required.');
     }
 
-    req.user = { id: user.id, role: user.role, deviceSessionId };
+    req.user = { id: user.id, role: user.role, deviceSessionId, isImpersonation: payload.isImpersonation, impersonatedBy: payload.impersonatedBy, impersonationSessionId: payload.impersonationSessionId };
 
     // Welcome Back gift: stamp eligibility from the PREVIOUS
     // activity gap before the login streak refresh below overwrites
     // lastLoginDate with today (fire-and-forget, never blocks).
     // Gated on the already-loaded lastLoginDate so the common case
     // (active today/yesterday) costs no extra query at all.
-    if (!user.lastLoginDate || Date.now() - user.lastLoginDate.getTime() >= 7 * 24 * 60 * 60 * 1000) {
+    if (!payload.isImpersonation && (!user.lastLoginDate || Date.now() - user.lastLoginDate.getTime() >= 7 * 24 * 60 * 60 * 1000)) {
       stampWelcomeBackIfEligible(user.id).catch(() => {});
     }
 
     // Update daily login streak (fire-and-forget, don't block the request)
-    updateLoginStreak(user.id, user.lastLoginDate, user.loginStreak).catch(() => {});
+    if (!payload.isImpersonation) updateLoginStreak(user.id, user.lastLoginDate, user.loginStreak).catch(() => {});
 
     next();
   } catch (err) {
