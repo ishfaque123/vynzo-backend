@@ -544,9 +544,16 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     // selected USA in the profile still gets Pakistan posts first.
     // Profile country is only the fallback when the request carries
     // no IP country evidence.
-    currentUserCountry = normalizeCountry(viewerCountry) ?? normalizeCountry(me?.country) ?? null;
-    currentUserCity = me?.city ?? null;
-    currentUserProvince = me?.province ?? null;
+    const loginCountry = normalizeCountry(viewerCountry);
+    currentUserCountry = loginCountry ?? normalizeCountry(me?.country) ?? null;
+    // Profile city/province only count when the profile country agrees
+    // with the login country. Otherwise a viewer in Pakistan whose
+    // profile says Montreal, Canada could get a city boost that
+    // outranks real Pakistan posts (Claude review 2027-01-02).
+    const profileLocationAgrees =
+      !loginCountry || isSameCountry(loginCountry, me?.country);
+    currentUserCity = profileLocationAgrees ? me?.city ?? null : null;
+    currentUserProvince = profileLocationAgrees ? me?.province ?? null : null;
     const feedback = Array.isArray((me as any)?.notInterested) ? (me as any).notInterested : [];
     for (const item of feedback) {
       if (!item || typeof item.value !== 'string') continue;

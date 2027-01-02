@@ -375,13 +375,22 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // Login country wins over the user-selected profile country
   // (owner order 2027-01-02), same rule as the posts feed. Guests
   // have no profile, so this is also their first nearby signal.
+  const loginCountry = normalizeCountry(viewerCountry);
   const effectiveViewerCountry =
-    normalizeCountry(viewerCountry) ?? normalizeCountry(currentUser?.country);
+    loginCountry ?? normalizeCountry(currentUser?.country);
+  // Profile city/province only count when the profile country agrees
+  // with the login country (Claude review 2027-01-02, same rule as
+  // the posts feed): a foreign profile city must not outrank real
+  // login-country reels.
+  const profileLocationAgrees =
+    !loginCountry || isSameCountry(loginCountry, currentUser?.country);
+  const viewerCity = profileLocationAgrees ? currentUser?.city ?? null : null;
+  const viewerProvince = profileLocationAgrees ? currentUser?.province ?? null : null;
   const tierOf = (authorId: string, author: { city?: string | null; country?: string | null; province?: string | null } | null | undefined): number => {
     if (contactIds.has(authorId)) return 0;
     if (!author || !effectiveViewerCountry || !author.country || !isSameCountry(effectiveViewerCountry, author.country)) return 4;
-    if (currentUser?.city && author.city && currentUser.city.trim().toLowerCase() === author.city.trim().toLowerCase()) return 1;
-    if (currentUser?.province && author.province && currentUser.province.trim().toLowerCase() === author.province.trim().toLowerCase()) return 2;
+    if (viewerCity && author.city && viewerCity.trim().toLowerCase() === author.city.trim().toLowerCase()) return 1;
+    if (viewerProvince && author.province && viewerProvince.trim().toLowerCase() === author.province.trim().toLowerCase()) return 2;
     return 3;
   };
 
@@ -743,8 +752,8 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
       const isColdStartViewer =
         followingSet.size === 0 && contactIds.size === 0 && creatorStats.size === 0;
       const sameCountry = effectiveViewerCountry && r.user.country && isSameCountry(effectiveViewerCountry, r.user.country);
-      const sameCity = sameCountry && currentUser?.city && r.user.city && currentUser.city.trim().toLowerCase() === r.user.city.trim().toLowerCase();
-      const sameState = sameCountry && currentUser?.province && r.user.province && currentUser.province.trim().toLowerCase() === r.user.province.trim().toLowerCase();
+      const sameCity = sameCountry && viewerCity && r.user.city && viewerCity.trim().toLowerCase() === r.user.city.trim().toLowerCase();
+      const sameState = sameCountry && viewerProvince && r.user.province && viewerProvince.trim().toLowerCase() === r.user.province.trim().toLowerCase();
       if (sameCity) score += isColdStartViewer ? 60 : 10;
       else if (sameState) score += isColdStartViewer ? 50 : 7;
       else if (sameCountry) score += isColdStartViewer ? 40 : 5;

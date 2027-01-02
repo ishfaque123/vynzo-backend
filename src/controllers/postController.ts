@@ -100,6 +100,10 @@ export async function getFeedHandler(req: Request, res: Response, next: NextFunc
     const guestSeenIds = typeof req.query.exclude === 'string'
       ? req.query.exclude.split(',').filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 200)
       : [];
+    // Personalised per viewer (login country, seen rules, boosts):
+    // never let a CDN/proxy cache it and serve one viewer's (or one
+    // country's) feed to another. Same rule as the reels feed.
+    res.set('Cache-Control', 'private, no-store');
     const { posts, hasMore } = await getFeed(req.user?.id, limit, offset, guestSeenIds, resolveViewerCountry(req));
     sendSuccess(res, { posts, hasMore, nextOffset: offset + posts.length });
   } catch (err) { next(err); }
