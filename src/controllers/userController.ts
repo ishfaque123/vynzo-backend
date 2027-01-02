@@ -106,7 +106,10 @@ export async function getMyDashboard(req: Request, res: Response, next: NextFunc
     if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found.');
 
     // Count today as an active day for any pending referral earning.
-    await recordReferralActivity(req.user!.id).catch(() => undefined);
+    // Never in admin View-as-user mode: viewing must not earn for anyone.
+    if (!req.user!.isImpersonation) {
+      await recordReferralActivity(req.user!.id).catch(() => undefined);
+    }
     const referralInfo = await getMyReferralInfo(req.user!.id);
     const referrals = referralInfo.count;
     const requiredReferrals = 25;
@@ -131,7 +134,8 @@ export async function getMyDashboard(req: Request, res: Response, next: NextFunc
     };
     const allGoalsMet = weekPosts >= 7 && weekReels >= 7 && weekStories >= 14;
     let newAchievement = null;
-    if (allGoalsMet) {
+    // Never award in admin View-as-user mode (read-only).
+    if (allGoalsMet && !req.user!.isImpersonation) {
       try {
         const { awardAchievement } = await import('../services/achievementService');
         newAchievement = await awardAchievement(req.user!.id, 'weekly_champion');

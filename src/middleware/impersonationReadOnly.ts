@@ -7,15 +7,17 @@ import { validateImpersonationSession } from '../services/impersonationSessionSe
 // Deny-by-default read-only guard. Only audited side-effect-free GET routes
 // are allowed. HEAD is denied (Express would run the GET handler), as are
 // messages/settings/devices/accounts/payout-methods/share/achievements/
-// usage/geo/admin and every write except Exit/logout. Dashboard,
-// notifications, issue-reports and settings/seo are also blocked: their
-// GET handlers write (referral activity/achievements, mark-read, schema
-// DDL, singleton settings-row create).
+// usage/geo/admin and every write except Exit/logout. Notifications,
+// issue-reports and settings/seo are also blocked: their GET handlers
+// write (mark-read, schema DDL, singleton settings-row create).
+// Dashboard is allowed: its two writes (referral activity, weekly
+// achievement) are gated off in view mode in getMyDashboard, so the
+// monetization page can load read-only.
 const ALLOWED_READ_PATTERNS: RegExp[] = [
   /^\/api\/health$/,
   /^\/api\/auth\/me$/,
   /^\/api\/auth\/impersonation\/me$/,
-  /^\/api\/users\/(me|me\/referral|me\/verification-request|me\/strikes|leaderboard|interests|search)$/,
+  /^\/api\/users\/(me|me\/dashboard|me\/referral|me\/verification-request|me\/strikes|leaderboard|interests|search)$/,
   /^\/api\/users\/(?!(?:me|search|leaderboard|interests|achievements|settings|devices|accounts|admin|auth|messages|payout|methods|preferences|contacts|muted|notifications|blocks|close-friends|statuses|highlights|boosts|strike|tags|geo|usage|share|upload|welcome-back)$)[^/]+$/,
   /^\/api\/posts(\/content-mix|\/me\/favorites|\/me\/status|\/user\/[^/]+|\/(?!(?:content-mix|me|user)$)[^/]+)?$/,
   /^\/api\/comments\/[^/]+$/,

@@ -10,6 +10,8 @@ const allowed: Array<[string, string]> = [
   ['GET', '/api/auth/me'],
   ['GET', '/api/auth/impersonation/me'],
   ['GET', '/api/users/me'],
+  // Dashboard writes gated off in view mode (monetization page read).
+  ['GET', '/api/users/me/dashboard'],
   ['GET', '/api/users/search'],
   ['GET', '/api/users/someuser'],
   ['GET', '/api/posts'],
@@ -50,7 +52,6 @@ const denied: Array<[string, string]> = [
   ['GET', '/api/messages;foo=bar'],
   ['GET', '/api/users/me/achievements'],
   // B2: these GET handlers write, so view mode blocks them outright.
-  ['GET', '/api/users/me/dashboard'],
   ['GET', '/api/notifications'],
   ['GET', '/api/notifications/unread-count'],
   ['GET', '/api/issue-reports/mine'],
