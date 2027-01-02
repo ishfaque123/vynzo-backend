@@ -72,3 +72,67 @@ export async function recordPostView(userId: string, postId: string, watchSec: n
   const viewCount = await prisma.postView.count({ where: { postId } });
   return { viewed: true, viewCount };
 }
+
+export interface PostAnalysisDay {
+  date: string; // YYYY-MM-DD (UTC)
+  views: number;
+  likes: number;
+  comments: number;
+}
+
+export async function getPostAnalysis(userId: string, postId: string) {
+  const post = await prisma.post.findUnique({
+    where: { id: postId },
+    select: { id: true, userId: true, createdAt: true },
+  });
+  if (!post) throw new ApiError(404, 'POST_NOT_FOUND', 'Post not found.');
+  if (post.userId !== userId) throw new ApiError(403, 'FORBIDDEN', 'Only the post owner can view analysis.');
+
+  const days = 14;
+  const start = new Date();
+  start.setUTCHours(0, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+
+  const [viewCount, likeCount, commentCount, shareCount, boost, viewRows, likeRows, commentRows] =
+    await Promise.all([
+      prisma.postView.count({ where: { postId } }),
+      prisma.like.count({ where: { postId } }),
+      prisma.comment.count({ where: { postId } }),
+      prisma.post.count({ where: { originalPostId: postId } }),
+      prisma.postBoost.findFirst({
+        where: { postId, status: 'approved', OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }] },
+        select: { id: true, endsAt: true },
+        orderBy: { createdAt: 'desc' },
+      }).catch(() => null),
+      prisma.postView.findMany({ where: { postId, createdAt: { gte: start } }, select: { createdAt: true } }),
+      prisma.like.findMany({ where: { postId, createdAt: { gte: start } }, select: { createdAt: true } }),
+      prisma.comment.findMany({ where: { postId, createdAt: { gte: start } }, select: { createdAt: true } }),
+    ]);
+
+  const graph: PostAnalysisDay[] = Array.from({ length: days }, (_, i) => {
+    const d = new Date(start);
+    d.setUTCDate(start.getUTCDate() + i);
+    return { date: d.toISOString().slice(0, 10), views: 0, likes: 0, comments: 0 };
+  });
+  const bucket = (rows: { createdAt: Date }[], key: 'views' | 'likes' | 'comments') => {
+    for (const r of rows) {
+      const day = graph.find((g) => g.date === r.createdAt.toISOString().slice(0, 10));
+      if (day) day[key] += 1;
+    }
+  };
+  bucket(viewRows, 'views');
+  bucket(likeRows, 'likes');
+  bucket(commentRows, 'comments');
+
+  return {
+    postId,
+    createdAt: post.createdAt,
+    views: viewCount,
+    likes: likeCount,
+    comments: commentCount,
+    shares: shareCount,
+    boosted: Boolean(boost),
+    boostEndsAt: boost?.endsAt ?? null,
+    graph,
+  };
+}

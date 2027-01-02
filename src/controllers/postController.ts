@@ -6,7 +6,7 @@ import {
   togglePostFavorite, getMyFavoritePosts, getMyDailyPostStatus,
 } from '../services/postService';
 import { setReaction } from '../services/likeService';
-import { recordPostView } from '../services/postAnalyticsService';
+import { recordPostView, getPostAnalysis } from '../services/postAnalyticsService';
 import { uploadToR2, uploadBufferToKey } from '../config/r2';
 import { compressImageBuffer, compressPostThumbBuffer, thumbKeyForUrl, compressPostMediumBuffer, mediumKeyForUrl } from '../services/imageCompressService';
 import { env } from '../config/env';
@@ -212,3 +212,7 @@ export async function recordPostViewHandler(req: Request, res: Response, next: N
 
 export async function togglePostFavoriteHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await togglePostFavorite(req.user!.id, req.params.id)); } catch (err) { next(err); } }
 export async function getMyFavoritePostsHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, { posts: await getMyFavoritePosts(req.user!.id) }); } catch (err) { next(err); } }
+
+export async function getPostAnalysisHandler(req: Request, res: Response, next: NextFunction) {
+  try { sendSuccess(res, await getPostAnalysis(req.user!.id, req.params.id)); } catch (err) { next(err); }
+}

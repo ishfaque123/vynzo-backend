@@ -8,7 +8,7 @@ import {
   sharePostHandler, getPostHandler, getUserPostsHandler, updatePostHandler,
   reportPostHandler, hidePostHandler, recordPostViewHandler, togglePinPostHandler,
   getContentMixHandler, togglePostFavoriteHandler, getMyFavoritePostsHandler,
-  getMyPostStatusHandler,
+  getMyPostStatusHandler, getPostAnalysisHandler,
 } from '../controllers/postController';
 
 const router = Router();
@@ -19,6 +19,7 @@ router.get('/me/favorites', authMiddleware, getMyFavoritePostsHandler);
 router.get('/me/status', authMiddleware, getMyPostStatusHandler);
 router.post('/', authMiddleware, postCreateLimiter, upload.single('image'), createPostHandler);
 router.get('/user/:username', optionalAuth, getUserPostsHandler);
+router.get('/:id/analysis', authMiddleware, getPostAnalysisHandler);
 router.get('/:id', optionalAuth, getPostHandler);
 router.patch('/:id', authMiddleware, updatePostHandler);
 router.delete('/:id', authMiddleware, deletePostHandler);
