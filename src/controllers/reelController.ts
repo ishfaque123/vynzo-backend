@@ -16,6 +16,7 @@ import { createWatermarkedReelDownload } from '../services/reelDownloadService';
 import { createTrimmedReel, compressVideoForUpload } from '../services/reelTrimService';
 import { extractVideoFrameToR2, getVideoDurationSec } from '../services/videoThumbnailService';
 import { detectVideoCategory, REEL_CATEGORIES } from '../services/videoCategoryService';
+import { resolveViewerCountry } from '../utils/viewerCountry';
 
 export async function getReelsConfigHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await getReelsConfig()); } catch (err) { next(err); } }
 
@@ -117,7 +118,7 @@ export async function getReelFeedHandler(req: Request, res: Response, next: Next
     // never let a CDN/proxy cache it and serve one viewer's feed to
     // another. (Gemini review, 2026-11-29.)
     res.set('Cache-Control', 'private, no-store');
-    sendSuccess(res, await getReelFeed(req.user?.id ?? null, 10, offset, feed, excludeIds));
+    sendSuccess(res, await getReelFeed(req.user?.id ?? null, 10, offset, feed, excludeIds, resolveViewerCountry(req)));
   } catch (err) { next(err); }
 }
 export async function toggleReelLikeHandler(req: Request, res: Response, next: NextFunction) { try { sendSuccess(res, await toggleReelLike(req.user!.id, req.params.id)); } catch (err) { next(err); } }

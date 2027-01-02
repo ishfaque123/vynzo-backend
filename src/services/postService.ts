@@ -427,7 +427,7 @@ function recordContactTopUpFailure(err: unknown): void {
   console.error(JSON.stringify({ event: 'contacts_topup_failed', failures: contactTopUpFailures, error: contactTopUpErrorLabel(err) }));
 }
 
-export async function getFeed(currentUserId?: string, limit = 20, offset = 0, guestSeenIds: string[] = []) {
+export async function getFeed(currentUserId?: string, limit = 20, offset = 0, guestSeenIds: string[] = [], viewerCountry?: string | null) {
   // SIGNED-FEED SLOW FIX (2026-12-14): every viewer-context input that
   // does not depend on the candidate pool (following, location,
   // contacts, affinity, seen set) starts NOW, in parallel with the
@@ -539,7 +539,12 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
   if (viewerContextPromise) {
     const [followRows, me, contacts, pastLikes, pastComments, watchRows, seenRows] = await viewerContextPromise;
     for (const f of followRows) followingIds.add(f.followingId);
-    currentUserCountry = normalizeCountry(me?.country) ?? null;
+    // Login country wins over the user-selected profile country
+    // (owner order 2027-01-02): a viewer sitting in Pakistan who
+    // selected USA in the profile still gets Pakistan posts first.
+    // Profile country is only the fallback when the request carries
+    // no IP country evidence.
+    currentUserCountry = normalizeCountry(viewerCountry) ?? normalizeCountry(me?.country) ?? null;
     currentUserCity = me?.city ?? null;
     currentUserProvince = me?.province ?? null;
     const feedback = Array.isArray((me as any)?.notInterested) ? (me as any).notInterested : [];
@@ -560,7 +565,26 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
       if (secs > 0) affinityMap.set(w.user_id, (affinityMap.get(w.user_id) || 0) + secs * WEIGHTS.affinityPerWatchSec);
     }
     for (const r of seenRows) seenPostIds.add(r.postId);
+  } else {
+    // Guest / brand-new viewer: no profile to read, so the login
+    // country is the only nearby signal. This also switches the
+    // same-country deep pool below on for guests for the first time.
+    currentUserCountry = normalizeCountry(viewerCountry) ?? null;
   }
+  // NEW-USER (cold start) feed, owner order 2027-01-02: a viewer with
+  // no follows, no contacts and no like/comment/watch affinity yet
+  // (every brand-new account, and guests) has no personal signals, so
+  // the first screen must come from what is known: nearby first
+  // (login country, then city/province), fresh real-user posts, and
+  // popular posts filling the rest. The location boosts below are
+  // therefore much stronger for cold-start viewers only; established
+  // viewers keep the small soft boosts, so their feed does not change.
+  // Everything else already protects a new viewer: private, blocked,
+  // suspended-author and strong-scheme posts never enter the pool,
+  // seen posts never repeat, promotion/scam posts rank low, AI posts
+  // rank below real users, and no author repeats back-to-back.
+  const isColdStartViewer =
+    followingIds.size === 0 && contactIds.size === 0 && affinityMap.size === 0;
 
   // FIX 3 (2026-10-15): posts this user already viewed (for seen-suppression on refresh)
   // FEED REFRESH FIX (2026-11-19): this window was take: 500 — only the
@@ -840,11 +864,11 @@ export async function getFeed(currentUserId?: string, limit = 20, offset = 0, gu
     if (isContact) {
       locationBoost = WEIGHTS.contactMatch;
     } else if (sameCity) {
-      locationBoost = WEIGHTS.cityMatch;
+      locationBoost = isColdStartViewer ? 160 : WEIGHTS.cityMatch;
     } else if (sameState) {
-      locationBoost = WEIGHTS.stateMatch;
+      locationBoost = isColdStartViewer ? 140 : WEIGHTS.stateMatch;
     } else if (sameCountry) {
-      locationBoost = WEIGHTS.countryMatch;
+      locationBoost = isColdStartViewer ? 120 : WEIGHTS.countryMatch;
     }
     // Following bonus
     const followingBonus = followingIds.has(post.userId) ? WEIGHTS.followingBonus : 0;

@@ -282,7 +282,7 @@ export async function createReel(userId: string, data: { clientTimezone?: string
   return reel;
 }
 
-export async function getReelFeed(currentUserId: string | null, limit = 10, offset = 0, feed: 'foryou' | 'following' = 'foryou', excludeIds: string[] = []) {
+export async function getReelFeed(currentUserId: string | null, limit = 10, offset = 0, feed: 'foryou' | 'following' = 'foryou', excludeIds: string[] = [], viewerCountry?: string | null) {
   // Guests have no identity, so no blocks apply — and a null id would
   // throw inside the Prisma filter below. Signed-in callers are unchanged.
   const blockedRows = currentUserId
@@ -372,11 +372,16 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // Tier 4 foreign/unknown. A contact in another country is still
   // Tier 0. Missing location data is never a match (Tier 4). A city
   // match only counts when the country also matches.
+  // Login country wins over the user-selected profile country
+  // (owner order 2027-01-02), same rule as the posts feed. Guests
+  // have no profile, so this is also their first nearby signal.
+  const effectiveViewerCountry =
+    normalizeCountry(viewerCountry) ?? normalizeCountry(currentUser?.country);
   const tierOf = (authorId: string, author: { city?: string | null; country?: string | null; province?: string | null } | null | undefined): number => {
     if (contactIds.has(authorId)) return 0;
-    if (!currentUser || !author || !currentUser.country || !author.country || !isSameCountry(currentUser.country, author.country)) return 4;
-    if (currentUser.city && author.city && currentUser.city.trim().toLowerCase() === author.city.trim().toLowerCase()) return 1;
-    if (currentUser.province && author.province && currentUser.province.trim().toLowerCase() === author.province.trim().toLowerCase()) return 2;
+    if (!author || !effectiveViewerCountry || !author.country || !isSameCountry(effectiveViewerCountry, author.country)) return 4;
+    if (currentUser?.city && author.city && currentUser.city.trim().toLowerCase() === author.city.trim().toLowerCase()) return 1;
+    if (currentUser?.province && author.province && currentUser.province.trim().toLowerCase() === author.province.trim().toLowerCase()) return 2;
     return 3;
   };
 
@@ -508,24 +513,26 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
   // Viewers with no known country skip this block entirely --
   // behaviour for them is exactly as before.
   if (!isFollowingFeed) {
-    const viewerCountry = normalizeCountry(currentUser?.country);
-    // A country is only known for a signed-in user; the extra guard also
-    // narrows currentUserId to string for the queries inside this block.
+    const deepViewerCountry = effectiveViewerCountry;
     // CONTACTS-FIRST (2026-12-02): the deep pool also tops up CONTACTS'
     // reels, even contacts abroad (Tier 0, not same-country). So the
-    // block runs when the viewer has a country OR contacts.
-    if ((viewerCountry || contactIds.size > 0) && currentUserId) {
-      const deepSeenRows = await prisma.reelView.findMany({
-        where: { viewerId: currentUserId },
-        select: { reelId: true },
-      }).catch(() => [] as Array<{ reelId: string }>);
+    // block runs when the viewer has a country OR contacts. Guests and
+    // brand-new users now qualify through the login country; they have
+    // no seen rows, only the client-sent exclude ids.
+    if (deepViewerCountry || contactIds.size > 0) {
+      const deepSeenRows = currentUserId
+        ? await prisma.reelView.findMany({
+            where: { viewerId: currentUserId },
+            select: { reelId: true },
+          }).catch(() => [] as Array<{ reelId: string }>)
+        : [] as Array<{ reelId: string }>;
       const deepSeenIds = new Set<string>([...viewedReelIds, ...deepSeenRows.map((v) => v.reelId)]);
       const shownIds = new Set(excludeIds.filter((id) => typeof id === 'string' && id.length > 0));
       const pageEnd = shownIds.size + safeOffset + safeLimit;
       const countTier03Unseen = () => {
         let n = 0;
         for (const r of reels) {
-          if (!deepSeenIds.has(r.id) && !shownIds.has(r.id) && (contactIds.has(r.userId) || (viewerCountry && isSameCountry(viewerCountry, r.user?.country)))) n++;
+          if (!deepSeenIds.has(r.id) && !shownIds.has(r.id) && (contactIds.has(r.userId) || (deepViewerCountry && isSameCountry(deepViewerCountry, r.user?.country)))) n++;
         }
         return n;
       };
@@ -556,7 +563,7 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
             if (haveIds.has(r.id)) continue;
             // Same private-author rule as the pool filter above.
             if (!(r.userId === currentUserId || !r.user?.isPrivate || followingSet.has(r.userId))) continue;
-            if (!(contactIds.has(r.userId) || (viewerCountry && isSameCountry(viewerCountry, r.user?.country)))) continue;
+            if (!(contactIds.has(r.userId) || (deepViewerCountry && isSameCountry(deepViewerCountry, r.user?.country)))) continue;
             haveIds.add(r.id);
             reels.push(r);
           }
@@ -727,13 +734,20 @@ export async function getReelFeed(currentUserId: string | null, limit = 10, offs
     // also matches, so two same-named cities in different countries
     // never match each other. These bonuses order reels WITHIN a tier;
     // the tier itself (below) orders across tiers.
-    if (currentUser && r.user) {
-      const sameCountry = currentUser.country && r.user.country && isSameCountry(currentUser.country, r.user.country);
-      const sameCity = sameCountry && currentUser.city && r.user.city && currentUser.city.trim().toLowerCase() === r.user.city.trim().toLowerCase();
-      const sameState = sameCountry && currentUser.province && r.user.province && currentUser.province.trim().toLowerCase() === r.user.province.trim().toLowerCase();
-      if (sameCity) score += 10;
-      else if (sameState) score += 7;
-      else if (sameCountry) score += 5;
+    if (r.user) {
+      // New-user (cold start) reels, owner order 2027-01-02: no
+      // follows, contacts or watch affinity yet, so nearby reels get
+      // a strong boost and fill the first screen; popular foreign
+      // reels still enter through engagement/recency. Established
+      // viewers keep the small bonuses.
+      const isColdStartViewer =
+        followingSet.size === 0 && contactIds.size === 0 && creatorStats.size === 0;
+      const sameCountry = effectiveViewerCountry && r.user.country && isSameCountry(effectiveViewerCountry, r.user.country);
+      const sameCity = sameCountry && currentUser?.city && r.user.city && currentUser.city.trim().toLowerCase() === r.user.city.trim().toLowerCase();
+      const sameState = sameCountry && currentUser?.province && r.user.province && currentUser.province.trim().toLowerCase() === r.user.province.trim().toLowerCase();
+      if (sameCity) score += isColdStartViewer ? 60 : 10;
+      else if (sameState) score += isColdStartViewer ? 50 : 7;
+      else if (sameCountry) score += isColdStartViewer ? 40 : 5;
     }
 
     // 6. Own reels get slight boost (user wants to see their own)

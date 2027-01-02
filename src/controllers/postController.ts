@@ -13,6 +13,7 @@ import { env } from '../config/env';
 import { z } from 'zod';
 import { ApiError } from '../middleware/errorHandler';
 import { REPORT_DETAILS_REQUIRED_MESSAGE } from '../services/moderationService';
+import { resolveViewerCountry } from '../utils/viewerCountry';
 
 const createPostSchema = z.object({
   content: z.string().max(200, 'Post description must be 200 characters or less.').optional().default(''),
@@ -99,7 +100,7 @@ export async function getFeedHandler(req: Request, res: Response, next: NextFunc
     const guestSeenIds = typeof req.query.exclude === 'string'
       ? req.query.exclude.split(',').filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 200)
       : [];
-    const { posts, hasMore } = await getFeed(req.user?.id, limit, offset, guestSeenIds);
+    const { posts, hasMore } = await getFeed(req.user?.id, limit, offset, guestSeenIds, resolveViewerCountry(req));
     sendSuccess(res, { posts, hasMore, nextOffset: offset + posts.length });
   } catch (err) { next(err); }
 }
